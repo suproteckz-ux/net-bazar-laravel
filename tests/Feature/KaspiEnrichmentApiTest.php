@@ -498,7 +498,8 @@ class KaspiEnrichmentApiTest extends TestCase
         $paths = json_decode($row->photos_json, true);
         $this->assertCount(1, $paths);
         $this->assertStringStartsWith('/storage/product-media/', $paths[0]);
-        $this->assertStringEndsWith('1.webp', $paths[0]);
+        // Hash-addressed filename: sha256(cdn_url)[:16].webp — NOT sequential 1.webp
+        $this->assertMatchesRegularExpression('/\/[0-9a-f]{16}\.webp$/', $paths[0]);
     }
 
     public function test_store_content_dedup_same_cdn_url_twice_reuses_file(): void
@@ -540,6 +541,104 @@ class KaspiEnrichmentApiTest extends TestCase
         $paths2 = json_decode($row2->photos_json, true);
 
         $this->assertSame($paths1, $paths2);
+    }
+
+    // ─── Gallery atomic swap (binding change + rollback) ────────────────────
+
+    public function test_gallery_swap_replaces_old_photos_after_binding_change(): void
+    {
+        $this->seedProduct('SKU-001');
+        $this->seedLookup('SKU-001', 'https://kaspi.kz/shop/p/some-product-12345678/');
+
+        $img = imagecreatetruecolor(1, 1);
+        ob_start(); imagejpeg($img, null, 85); $jpeg = ob_get_clean(); imagedestroy($img);
+
+        $oldCdnUrl = 'https://resources.cdn-kaspi.kz/img/old-product/photo1.jpg';
+        $newCdnUrl = 'https://resources.cdn-kaspi.kz/img/new-product/photo1.jpg';
+
+        // First push: old Kaspi Product ID
+        Http::fake(['https://resources.cdn-kaspi.kz/*' => Http::response($jpeg, 200)]);
+        $p1 = array_merge(
+            $this->validContentPayload('SKU-001', 'https://kaspi.kz/shop/p/some-product-12345678/'),
+            ['images' => [$oldCdnUrl]]
+        );
+        $this->withHeader('Authorization', 'Bearer ' . $this->token)
+            ->postJson('/api/kaspi/content', $p1)
+            ->assertOk();
+
+        $photos1 = json_decode(DB::table('kaspi_content')->where('sku', 'SKU-001')->value('photos_json'), true);
+        $this->assertCount(1, $photos1);
+        $oldLocalPath = $photos1[0];
+
+        // Resolve old file's disk path
+        $oldDisk = storage_path('app/public' . substr($oldLocalPath, strlen('/storage')));
+        $this->assertFileExists($oldDisk, 'Old photo must exist after first push');
+
+        // Second push: new Kaspi Product ID (binding change, new CDN URL)
+        Http::fake(['https://resources.cdn-kaspi.kz/*' => Http::response($jpeg, 200)]);
+        $p2 = array_merge(
+            $this->validContentPayload('SKU-001', 'https://kaspi.kz/shop/p/some-product-12345678/'),
+            ['images' => [$newCdnUrl]]
+        );
+        $this->withHeader('Authorization', 'Bearer ' . $this->token)
+            ->postJson('/api/kaspi/content', $p2)
+            ->assertOk();
+
+        $photos2 = json_decode(DB::table('kaspi_content')->where('sku', 'SKU-001')->value('photos_json'), true);
+        $this->assertCount(1, $photos2);
+        $newLocalPath = $photos2[0];
+
+        // Different CDN URL → different hash → different local path (cache-busted)
+        $this->assertNotSame($oldLocalPath, $newLocalPath,
+            'New CDN URL must produce a different local path to bust browser cache');
+
+        // Old file pruned from disk after successful swap
+        $this->assertFileDoesNotExist($oldDisk,
+            'Stale photo from previous Kaspi Product ID must be pruned after binding change');
+
+        // New file present
+        $newDisk = storage_path('app/public' . substr($newLocalPath, strlen('/storage')));
+        $this->assertFileExists($newDisk, 'New photo must exist after second push');
+    }
+
+    public function test_gallery_swap_preserves_old_photos_on_download_failure(): void
+    {
+        $this->seedProduct('SKU-001');
+        $this->seedLookup('SKU-001', 'https://kaspi.kz/shop/p/some-product-12345678/');
+
+        // Pre-seed with an existing ready gallery (simulates old photos_json on server)
+        DB::table('kaspi_content')->insert([
+            'sku'                => 'SKU-001',
+            'url'                => 'https://kaspi.kz/shop/p/some-product-12345678/',
+            'description'        => 'Existing description',
+            'attributes_json'    => '[]',
+            'photos_json'        => '["/storage/product-media/abc/large/deadbeef12345678.webp"]',
+            'category_path_json' => '[]',
+            'breadcrumbs_json'   => '[]',
+            'status'             => 'ready',
+            'detail'             => '',
+            'source_sha256'      => '',
+            'received_at'        => now(),
+        ]);
+
+        // CDN returns 503 — download fails
+        Http::fake(['https://resources.cdn-kaspi.kz/*' => Http::response('', 503)]);
+
+        $payload = array_merge(
+            $this->validContentPayload('SKU-001', 'https://kaspi.kz/shop/p/some-product-12345678/'),
+            ['images' => ['https://resources.cdn-kaspi.kz/img/product/new-photo.jpg']]
+        );
+
+        $this->withHeader('Authorization', 'Bearer ' . $this->token)
+            ->postJson('/api/kaspi/content', $payload)
+            ->assertOk();
+
+        $row = DB::table('kaspi_content')->where('sku', 'SKU-001')->first();
+        $this->assertSame(
+            '["/storage/product-media/abc/large/deadbeef12345678.webp"]',
+            $row->photos_json,
+            'Existing gallery must be preserved when CDN download fails (rollback)'
+        );
     }
 
     public function test_store_content_rejects_non_cdn_image_url(): void

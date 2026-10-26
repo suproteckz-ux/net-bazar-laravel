@@ -456,34 +456,79 @@ class KaspiEnrichmentController extends Controller
 
     // ─── Local image storage ─────────────────────────────────────────────────
 
-    private function downloadAndLocalise(string $sku, array $cdnUrls): array
+    private function downloadAndLocalise(string $sku, array $cdnUrls): ?array
     {
+        if (empty($cdnUrls)) {
+            return null;
+        }
+
         $slug     = substr(sha1($sku), 0, 16);
         $largeDir = storage_path("app/public/product-media/{$slug}/large");
 
         if (!is_dir($largeDir) && !@mkdir($largeDir, 0755, true) && !is_dir($largeDir)) {
-            return [];
+            return null;
         }
 
-        $localPaths = [];
-        foreach ($cdnUrls as $i => $url) {
-            $n       = $i + 1;
-            $outPath = "{$largeDir}/{$n}.webp";
+        // Hash-addressed filenames: sha256(cdn_url)[:16].webp
+        //  - Same CDN URL → same hash → idempotent re-runs, no extra HTTP requests.
+        //  - New CDN URL (after a Kaspi binding change) → different hash → new filename
+        //    → browser cache automatically busted without any extra headers.
+        // Strategy: download ALL new images to .tmp first; rename atomically only after
+        // every file is confirmed good; prune old hashes last. On any failure the old
+        // .webp files are untouched and null is returned so photos_json is preserved.
+        $plan     = [];
+        $tmpFiles = [];
 
-            if (!file_exists($outPath)) {
-                $raw = $this->downloadImage($url);
-                if ($raw === null || strlen($raw) > 10_000_000) {
-                    continue;
-                }
-                if (!$this->saveAsWebP($raw, $outPath, 1200, 85)) {
-                    continue;
-                }
+        foreach ($cdnUrls as $url) {
+            $hash   = substr(hash('sha256', $url), 0, 16);
+            $final  = "{$largeDir}/{$hash}.webp";
+            $plan[] = [
+                'cdn'    => $url,
+                'final'  => $final,
+                'tmp'    => "{$largeDir}/{$hash}.webp.tmp",
+                'public' => "/storage/product-media/{$slug}/large/{$hash}.webp",
+                'cached' => file_exists($final),
+            ];
+        }
+
+        // Download non-cached files to .tmp — existing .webp files stay untouched
+        foreach ($plan as $item) {
+            if ($item['cached']) {
+                continue;
             }
-
-            $localPaths[] = "/storage/product-media/{$slug}/large/{$n}.webp";
+            $raw = $this->downloadImage($item['cdn']);
+            if ($raw === null || strlen($raw) > 10_000_000) {
+                foreach ($tmpFiles as $f) { @unlink($f); }
+                return null;
+            }
+            if (!$this->saveAsWebP($raw, $item['tmp'], 1200, 85)) {
+                foreach ($tmpFiles as $f) { @unlink($f); }
+                return null;
+            }
+            $tmpFiles[] = $item['tmp'];
         }
 
-        return $localPaths;
+        // Atomic rename .tmp → .webp; abort on failure, keeping old files intact
+        foreach ($plan as $item) {
+            if ($item['cached']) {
+                continue;
+            }
+            if (!rename($item['tmp'], $item['final'])) {
+                foreach ($tmpFiles as $f) { @unlink($f); }
+                return null;
+            }
+        }
+
+        // Prune stale files (from previous Kaspi Product ID) — only after all new
+        // files are confirmed on disk
+        $keepPaths = array_column($plan, 'final');
+        foreach (glob("{$largeDir}/*.webp") ?: [] as $existing) {
+            if (!in_array($existing, $keepPaths, true)) {
+                @unlink($existing);
+            }
+        }
+
+        return array_column($plan, 'public');
     }
 
     private function downloadImage(string $url): ?string
