@@ -255,7 +255,7 @@
                     style="background:none;border:none;padding:0;color:inherit;font:inherit;
                            text-decoration:underline;cursor:pointer;opacity:.6;"
                     aria-label="Отозвать согласие на аналитику">
-                Настройки куки
+                Настройки cookie
             </button>
         </div>
     </div>

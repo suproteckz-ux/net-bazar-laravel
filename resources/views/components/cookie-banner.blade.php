@@ -1,49 +1,75 @@
-{{-- Cookie consent banner — shown only on first visit (localStorage 'nb_consent' not set).
-     Accept: initialises Yandex Metrika immediately, no page reload.
-     Decline: hides banner, Metrika stays inactive.
-     Revoke: available via footer "Настройки куки" link → window.nbMetrika.revoke(). --}}
-<div id="nb-cookie-banner"
-     role="dialog"
-     aria-label="Использование куки"
-     aria-live="polite"
-     style="display:none;position:fixed;bottom:0;left:0;right:0;z-index:9999;
-            background:#1a1d24;color:#e8e9eb;padding:16px 24px;
-            border-top:2px solid #f8943a;
-            display:flex;align-items:center;justify-content:space-between;
-            gap:16px;flex-wrap:wrap;font-size:13px;line-height:1.5;">
-    <p style="margin:0;flex:1;min-width:200px;">
-        Мы используем Яндекс Метрику для аналитики и улучшения сайта.
-        Данные собираются анонимно.
+{{-- Cookie consent — compact corner popup (bottom-right).
+     Fix: no duplicate display property — only display:none in CSS, JS sets
+     display:block when nbMetrika.needsBanner() is true.
+     Accept: Metrika inits immediately, no reload.
+     Decline: stores '0', Metrika stays off.
+     Revoke: footer "Настройки cookie" → nbMetrika.revoke() → reload. --}}
+<style>
+#nb-cookie-banner {
+    display: none;
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    width: 288px;
+    z-index: 9999;
+    background: #141518;
+    border: 1px solid #26282D;
+    border-top: 3px solid #FFD02E;
+    border-radius: 10px;
+    padding: 16px 18px 18px;
+    box-shadow: 0 8px 32px rgba(0,0,0,.55);
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.5;
+    color: #C9CCD2;
+}
+/* On mobile, float above the sticky purchase bar (z-index:40, height ~60px) */
+@media (max-width: 768px) {
+    #nb-cookie-banner {
+        left: 12px;
+        right: 12px;
+        width: auto;
+        bottom: 80px;
+    }
+}
+</style>
+
+<div id="nb-cookie-banner" role="dialog" aria-label="Настройки cookie" aria-live="polite">
+    <p style="margin:0 0 13px;">
+        Мы используем cookie для работы сайта и улучшения сервиса.
     </p>
-    <div style="display:flex;gap:10px;flex-shrink:0;">
+    <div style="display:flex;flex-direction:column;gap:7px;">
         <button id="nb-cookie-accept"
-                style="background:#f8943a;color:#fff;border:none;border-radius:6px;
-                       padding:8px 20px;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap;">
+                style="width:100%;background:#FFD02E;color:#101113;
+                       border:none;border-radius:6px;
+                       padding:8px 14px;font-size:13px;font-weight:700;
+                       cursor:pointer;">
             Принять
         </button>
         <button id="nb-cookie-decline"
-                style="background:transparent;color:#adb1b8;border:1px solid #3a3d46;border-radius:6px;
-                       padding:8px 16px;font-size:13px;cursor:pointer;white-space:nowrap;">
-            Отклонить
+                style="width:100%;background:transparent;color:#71767E;
+                       border:1px solid #3A3D44;border-radius:6px;
+                       padding:8px 14px;font-size:13px;
+                       cursor:pointer;">
+            Отклонить необязательные
         </button>
     </div>
 </div>
 
 <script>
 (function(){
-  var banner=document.getElementById('nb-cookie-banner');
-  if(!banner){return;}
-  /* Show only when no decision is stored yet */
-  if(typeof window.nbMetrika!=='undefined'&&window.nbMetrika.needsBanner()){
-    banner.style.display='flex';
+  var banner = document.getElementById('nb-cookie-banner');
+  if (!banner) { return; }
+  if (typeof window.nbMetrika !== 'undefined' && window.nbMetrika.needsBanner()) {
+    banner.style.display = 'block';
   }
-  document.getElementById('nb-cookie-accept').addEventListener('click',function(){
-    banner.style.display='none';
-    if(typeof window.nbMetrika!=='undefined'){window.nbMetrika.accept();}
+  document.getElementById('nb-cookie-accept').addEventListener('click', function() {
+    banner.style.display = 'none';
+    if (typeof window.nbMetrika !== 'undefined') { window.nbMetrika.accept(); }
   });
-  document.getElementById('nb-cookie-decline').addEventListener('click',function(){
-    banner.style.display='none';
-    if(typeof window.nbMetrika!=='undefined'){window.nbMetrika.decline();}
+  document.getElementById('nb-cookie-decline').addEventListener('click', function() {
+    banner.style.display = 'none';
+    if (typeof window.nbMetrika !== 'undefined') { window.nbMetrika.decline(); }
   });
 })();
 </script>
