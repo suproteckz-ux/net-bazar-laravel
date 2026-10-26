@@ -7,6 +7,12 @@
     if (typeof gtag === 'function') { gtag('event', name, params); }
   }
 
+  /* ── Yandex Metrika helper — silent no-op if counter not loaded ──── */
+  var YM_ID = 91165048;
+  function ym_goal(name) {
+    if (typeof ym === 'function') { ym(YM_ID, 'reachGoal', name); }
+  }
+
   /* ── Drawer (mobile category tree) ───────────────────────────────── */
   var drawer = document.getElementById('nb-drawer');
 
@@ -76,6 +82,7 @@
         placement: 'product_card',
         item_id: this.dataset.ga4ItemId || undefined,
       });
+      ym_goal('whatsapp_click');
       window.open(this.dataset.wa, '_blank', 'noopener,noreferrer');
     });
     btn.addEventListener('keydown', function (e) {
@@ -86,6 +93,7 @@
           placement: 'product_card',
           item_id: this.dataset.ga4ItemId || undefined,
         });
+        ym_goal('whatsapp_click');
         window.open(this.dataset.wa, '_blank', 'noopener,noreferrer');
       }
     });
@@ -101,6 +109,14 @@
       placement: el.dataset.ga4Placement,
       item_id:   el.dataset.ga4ItemId || undefined,
     });
+    ym_goal('whatsapp_click');
+  });
+
+  /* ── Metrika goal delegation for data-ym-goal elements ──────────── */
+  document.addEventListener('click', function (e) {
+    var el = e.target.closest('[data-ym-goal]');
+    if (!el) { return; }
+    ym_goal(el.dataset.ymGoal);
   });
 
   /* ── OOS (out-of-stock) dialog ───────────────────────────────────── */
@@ -181,6 +197,7 @@
               items: [result.data.ga4_item],
             });
           }
+          ym_goal('add_to_cart');
         } else {
           /* Error: show OOS dialog with correct WA link */
           openOosDialog(

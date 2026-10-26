@@ -67,6 +67,25 @@ if (typeof gtag === 'function') {
     ],
   });
 }
+/* Yandex Metrika eCommerce purchase (KZT) — fires only once on order confirmation */
+window.dataLayer = window.dataLayer || [];
+window.dataLayer.push({
+  ecommerce: {
+    currencyCode: 'KZT',
+    purchase: {
+      actionField: {
+        id:      '{{ addslashes($order->order_number) }}',
+        revenue: {{ (float) $order->total_kzt }}
+      },
+      products: [
+        @foreach($order->items as $item)
+        { id: '{{ addslashes($item->sku) }}', name: '{{ addslashes($item->name) }}', price: {{ (float) $item->price_kzt }}, quantity: {{ $item->qty }} },
+        @endforeach
+      ]
+    }
+  }
+});
+if (typeof ym === 'function') { ym({{ (int) config('analytics.ym_counter_id', 0) }}, 'reachGoal', 'order_confirmed'); }
 </script>
 @endpush
 @endif

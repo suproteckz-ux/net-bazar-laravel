@@ -19,6 +19,7 @@
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <meta name="wa-phone" content="{{ config('netbazar.contact.whatsapp') }}">
     <x-ga4-head />
+    <x-metrika-head />
 </head>
 <body>
 
@@ -249,6 +250,13 @@
         </div>
         <div class="nb-footer__disclaimer">
             Информация на сайте носит справочный характер и не является публичной офертой.
+            &nbsp;·&nbsp;
+            <button onclick="window.nbMetrika&&window.nbMetrika.revoke()"
+                    style="background:none;border:none;padding:0;color:inherit;font:inherit;
+                           text-decoration:underline;cursor:pointer;opacity:.6;"
+                    aria-label="Отозвать согласие на аналитику">
+                Настройки куки
+            </button>
         </div>
     </div>
 </footer>
@@ -279,5 +287,6 @@
 
 <script src="/js/storefront.js?v={{ filemtime(public_path('js/storefront.js')) }}" defer></script>
 @stack('analytics')
+<x-cookie-banner />
 </body>
 </html>

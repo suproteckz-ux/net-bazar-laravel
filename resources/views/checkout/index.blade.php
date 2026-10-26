@@ -39,14 +39,14 @@
 
                 <div class="nb-field">
                     <label class="nb-label" for="customer_name">Имя и фамилия *</label>
-                    <input class="nb-input{{ $errors->has('customer_name') ? ' is-error' : '' }}"
+                    <input class="nb-input{{ $errors->has('customer_name') ? ' is-error' : '' }} ym-disable-keys"
                            type="text" id="customer_name" name="customer_name"
                            value="{{ old('customer_name') }}" required autocomplete="name">
                 </div>
 
                 <div class="nb-field">
                     <label class="nb-label" for="phone">Телефон *</label>
-                    <input class="nb-input{{ $errors->has('phone') ? ' is-error' : '' }}"
+                    <input class="nb-input{{ $errors->has('phone') ? ' is-error' : '' }} ym-disable-keys"
                            type="tel" id="phone" name="phone"
                            value="{{ old('phone') }}" required autocomplete="tel"
                            placeholder="+7 (___) ___-__-__">
@@ -61,7 +61,7 @@
 
                 <div class="nb-field">
                     <label class="nb-label" for="comment">Комментарий к заказу</label>
-                    <textarea class="nb-input" id="comment" name="comment" rows="3">{{ old('comment') }}</textarea>
+                    <textarea class="nb-input ym-disable-keys" id="comment" name="comment" rows="3">{{ old('comment') }}</textarea>
                 </div>
 
                 <div class="nb-checkout__submit">
@@ -123,6 +123,7 @@ if (typeof gtag === 'function') {
     ],
   });
 }
+if (typeof ym === 'function') { ym({{ (int) config('analytics.ym_counter_id', 0) }}, 'reachGoal', 'checkout_start'); }
 </script>
 @endpush
 

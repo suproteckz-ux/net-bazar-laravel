@@ -105,7 +105,8 @@
                 @if($product->kaspi_confirmed_url && $isOrderable)
                     <a href="{{ $product->kaspi_confirmed_url }}?m={{ config('netbazar.kaspi_partner_id') }}"
                        class="nb-btn nb-btn--primary"
-                       target="_blank" rel="noopener noreferrer">
+                       target="_blank" rel="noopener noreferrer"
+                       data-ym-goal="kaspi_redirect">
                         Купить на Kaspi
                         <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
                             <path d="M2 7h10M7 2l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -189,7 +190,8 @@
     @if($product->kaspi_confirmed_url && $isOrderable)
         <a href="{{ $product->kaspi_confirmed_url }}?m={{ config('netbazar.kaspi_partner_id') }}"
            class="nb-btn nb-btn--primary"
-           target="_blank" rel="noopener noreferrer">
+           target="_blank" rel="noopener noreferrer"
+           data-ym-goal="kaspi_redirect">
             Купить на Kaspi
         </a>
     @endif
@@ -210,6 +212,7 @@ if (typeof gtag === 'function') {
     }],
   });
 }
+if (typeof ym === 'function') { ym({{ (int) config('analytics.ym_counter_id', 0) }}, 'reachGoal', 'product_view'); }
 </script>
 @endpush
 
