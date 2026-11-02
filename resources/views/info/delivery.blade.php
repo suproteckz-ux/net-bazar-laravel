@@ -30,7 +30,7 @@
                 </div>
                 <div class="nb-delivery-card__title">Самовывоз из Алматы</div>
                 <p class="nb-delivery-card__body">
-                    Алматы, ул. Муратбаева, 138.<br>
+                    {{ config('netbazar.contact.address') }}.<br>
                     В рабочее время, после подтверждения готовности товара.
                 </p>
                 <div class="nb-delivery-card__price" style="color:var(--nb-accent);">Бесплатно</div>

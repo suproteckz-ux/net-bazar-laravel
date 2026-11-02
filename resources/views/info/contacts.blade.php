@@ -1,7 +1,7 @@
 @extends('layouts.app')
 
 @section('title', 'Контакты NetBazar — адрес, телефон и график работы в Алматы')
-@section('meta_description', 'Контакты интернет-магазина NetBazar в Алматы. Адрес: Муратбаева, 138. Телефон +7 (778) 492-11-13. График работы, карта 2GIS, WhatsApp.')
+@section('meta_description', 'Контакты интернет-магазина NetBazar в Алматы. Адрес: ул. Муратбаева, 134, офис 211. Телефон +7 (778) 492-11-13. График работы, карта 2GIS, WhatsApp.')
 
 @section('content')
 @php $contact = config('netbazar.contact'); @endphp
@@ -83,7 +83,7 @@
                         </div>
                         <div class="nb-2gis-block__addr">{{ $contact['address_full'] }}</div>
                         <div class="nb-2gis-block__hint">
-                            Магазин находится в Алматы, на ул. Муратбаева, 138.<br>
+                            {{ $contact['address'] }}.<br>
                             Самовывоз возможен в рабочее время после подтверждения наличия товара у менеджера.
                         </div>
                         <span class="nb-2gis-block__badge">
