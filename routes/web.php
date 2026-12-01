@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\CatalogSyncController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\CartController;
 use App\Http\Controllers\CheckoutController;
@@ -66,3 +67,7 @@ Route::get('/delivery-payment', [InfoController::class, 'delivery'])->name('info
 Route::get('/checkout', [CheckoutController::class, 'index'])->name('checkout.index');
 Route::post('/checkout', [CheckoutController::class, 'store'])->name('checkout.store');
 Route::get('/checkout/done/{id}', [CheckoutController::class, 'done'])->name('checkout.done');
+
+// Locally-cached product images uploaded via POST /api/media/images
+Route::get('/media/images/{filename}', [CatalogSyncController::class, 'serveImage'])
+    ->where('filename', '[a-f0-9]{24}\.(jpg|jpeg|png|webp|gif)');

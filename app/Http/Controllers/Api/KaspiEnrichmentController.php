@@ -251,8 +251,32 @@ class KaspiEnrichmentController extends Controller
             $crumbs = [];
         }
 
-        // Download images before opening the transaction — keep DB lock short
-        $localPhotos = (!empty($rawImages)) ? $this->downloadAndLocalise($sku, $rawImages) : null;
+        // Resolve images before opening the transaction — keep DB lock short.
+        // Own-domain images (pre-uploaded via POST /api/media/images) are stored
+        // as /media/images/{sha24}.ext paths and never re-downloaded.
+        // CDN images are downloaded and converted to local webp via downloadAndLocalise().
+        // Mixed arrays (some CDN, some own-domain) are rejected.
+        $localPhotos = null;
+        if (!empty($rawImages)) {
+            $appHost  = parse_url(config('app.url', ''), PHP_URL_HOST) ?: 'localhost';
+            $ownCount = 0;
+            foreach ($rawImages as $rawImg) {
+                if ((parse_url($rawImg, PHP_URL_HOST) ?? '') === $appHost) {
+                    $ownCount++;
+                }
+            }
+            if ($ownCount > 0 && $ownCount < count($rawImages)) {
+                throw new \InvalidArgumentException('Mixed CDN and local image URLs');
+            }
+            if ($ownCount === count($rawImages)) {
+                $localPhotos = array_values(array_map(
+                    fn (string $url) => '/media/images/' . basename($url),
+                    $rawImages
+                ));
+            } else {
+                $localPhotos = $this->downloadAndLocalise($sku, $rawImages);
+            }
+        }
 
         $result = DB::transaction(function () use ($sku, $url, $payload, $cleanAttrs, $localPhotos, $path, $crumbs, $state) {
             $lookupUrl = DB::table('kaspi_lookup')
@@ -428,10 +452,27 @@ class KaspiEnrichmentController extends Controller
     private function isValidImageUrl(string $url): bool
     {
         $parsed = parse_url($url);
-        return isset($parsed['scheme'], $parsed['host'], $parsed['path'])
-            && $parsed['scheme'] === 'https'
+        if (!isset($parsed['scheme'], $parsed['host'], $parsed['path'])) {
+            return false;
+        }
+        // Kaspi CDN images
+        if ($parsed['scheme'] === 'https'
             && $parsed['host'] === 'resources.cdn-kaspi.kz'
-            && str_starts_with($parsed['path'], '/img/');
+            && str_starts_with($parsed['path'], '/img/')
+            && empty($parsed['query'])
+            && empty($parsed['fragment'])) {
+            return true;
+        }
+        // Pre-uploaded own-domain images (uploaded via POST /api/media/images)
+        $appHost = parse_url(config('app.url', ''), PHP_URL_HOST) ?: 'localhost';
+        if ($parsed['host'] === $appHost
+            && in_array($parsed['scheme'] ?? '', ['http', 'https'], true)
+            && preg_match('#^/media/images/[a-f0-9]{24}\.(jpg|jpeg|png|webp|gif)$#', $parsed['path'] ?? '')
+            && empty($parsed['query'])
+            && empty($parsed['fragment'])) {
+            return true;
+        }
+        return false;
     }
 
     private function computeFrameUrl(string $sku): string
