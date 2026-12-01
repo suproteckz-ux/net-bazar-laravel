@@ -54,7 +54,7 @@ class CatalogSyncApiTest extends TestCase
             ->assertOk()
             ->assertJson(['upserted' => 1, 'deleted' => 0]);
 
-        $this->assertDatabaseHas('products', ['sku' => 'NEW-001', 'present' => 1, 'source' => 'api']);
+        $this->assertDatabaseHas('products', ['sku' => 'NEW-001', 'present' => 1, 'source' => 'feed']);
         $this->assertDatabaseHas('stock_pp3', ['sku' => 'NEW-001', 'quantity' => 5]);
         $this->assertDatabaseHas('kaspi_work_queue', ['sku' => 'NEW-001', 'widget_pending' => 1, 'parser_pending' => 1]);
     }
@@ -74,6 +74,41 @@ class CatalogSyncApiTest extends TestCase
 
         $this->assertDatabaseHas('products', ['sku' => 'EXIST-001', 'name' => 'Updated Name', 'price_kzt' => '2000']);
         $this->assertDatabaseMissing('kaspi_work_queue', ['sku' => 'EXIST-001']);
+    }
+
+    public function test_new_product_source_is_feed(): void
+    {
+        $this->withHeaders($this->auth())
+            ->postJson('/api/catalog/products', [
+                'products' => [
+                    ['sku' => 'SRC-NEW', 'name' => 'Test', 'brand' => 'B', 'price_kzt' => 100.0, 'quantity' => 1, 'available' => true],
+                ],
+            ])
+            ->assertOk();
+
+        // New product created via catalog API must be source='feed' so the hourly
+        // catalog-import job can manage it (Phase 1 reset + Phase 3 zeroing).
+        $this->assertDatabaseHas('products', ['sku' => 'SRC-NEW', 'source' => 'feed']);
+    }
+
+    public function test_manual_product_source_not_overwritten_by_api(): void
+    {
+        // Seed a manually-created product.
+        $this->seedProduct('SRC-MANUAL');
+        DB::table('products')->where('sku', 'SRC-MANUAL')->update(['source' => 'manual']);
+
+        // Push via catalog API should update price/stock but NOT touch source.
+        $this->withHeaders($this->auth())
+            ->postJson('/api/catalog/products', [
+                'products' => [
+                    ['sku' => 'SRC-MANUAL', 'name' => 'Updated', 'brand' => 'B', 'price_kzt' => 999.0, 'quantity' => 2, 'available' => true],
+                ],
+            ])
+            ->assertOk();
+
+        $p = DB::table('products')->where('sku', 'SRC-MANUAL')->first();
+        $this->assertEquals('manual', $p->source, 'source=manual must survive API update');
+        $this->assertEquals('999', $p->price_kzt, 'price must be updated');
     }
 
     public function test_editorial_fields_preserved_on_update(): void

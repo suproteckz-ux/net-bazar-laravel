@@ -512,6 +512,46 @@ XML;
         );
     }
 
+    // ─── 15a. Gradual catalog shrinkage accepted by new threshold logic ─────────
+    //
+    // Scenario that broke hourly imports in production:
+    // Historical max = 100, catalog shrank gradually to 90 (each step <10%),
+    // so the last SUCCESSFUL run has 90 items. A new feed with 82 items is
+    // 8.9% less than the last successful run → must PASS with the fixed logic.
+    // Under the old logic (compare vs. all-time max=100) it would be rejected
+    // because 82 < ceil(100*0.9)=90.
+
+    public function test_gradual_shrinkage_passes_new_threshold_logic(): void
+    {
+        // Seed a historical large run (represents the all-time peak).
+        DB::table('catalog_sync_runs')->insert([
+            'time'        => now()->subDays(30)->toDateTimeString(),
+            'sha256'      => str_repeat('1', 64),
+            'offer_count' => 100,
+            'report_json' => '{"result":"success"}',
+        ]);
+
+        // Seed the most-recent successful run at a lower count (gradual shrinkage).
+        DB::table('catalog_sync_runs')->insert([
+            'time'        => now()->subDays(1)->toDateTimeString(),
+            'sha256'      => str_repeat('2', 64),
+            'offer_count' => 90,
+            'report_json' => '{"result":"success"}',
+        ]);
+
+        // Build a feed with 82 items: 8.9% less than last success (90), passes.
+        // Old logic: max(1 baseline, 100 historical) = 100, min=90, 82<90 → FAIL
+        // New logic: max(1 baseline, 90 last-success) = 90, min=81, 82≥81 → PASS
+        $skus = [];
+        for ($i = 1; $i <= 82; $i++) {
+            $skus["SKU-SHRINK-{$i}"] = ['stockCount' => 1];
+        }
+        $code = $this->runImport($this->buildXml($skus));
+
+        $this->assertSame(0, $code, 'Feed 8.9% smaller than last success must pass with new logic');
+        $this->assertEquals(1, $this->stock('SKU-SHRINK-1')->present_export, 'Products must be imported');
+    }
+
     // ─── 15. Rejected (too-short) import does not trigger slug generation ─────
     // When the feed is rejected before applyFeed(), the early return means
     // generate-url-slugs is never called, leaving url_slug = NULL on any product

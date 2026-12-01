@@ -67,8 +67,11 @@ class CatalogSyncController extends Controller
                     'quantity'         => (int) $p['quantity'],
                     'available'        => $p['available'] ? 1 : 0,
                     'present'          => 1,
-                    'source'           => 'api',
                     'last_imported_at' => now(),
+                    // 'source' intentionally omitted: new rows get the 'feed' column
+                    // default so they are managed by the hourly catalog-import job;
+                    // existing rows keep whatever source they already have (preserves
+                    // source='manual' protection for hand-crafted products).
                 ];
 
                 if ($isNew) {

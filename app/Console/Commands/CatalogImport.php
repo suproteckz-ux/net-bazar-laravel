@@ -67,9 +67,16 @@ class CatalogImport extends Command
         $this->line("Feed parsed: {$count} offers");
 
         // Step 3: Count validation — reject feeds that are suspiciously short.
-        // Uses config baseline so tests can override it without touching code.
+        // Compare against the last SUCCESSFUL run, not the all-time historical max.
+        // Using the historical max would permanently lock out imports after a genuine
+        // catalog shrinkage (e.g. supplier removes discontinued SKUs over many runs),
+        // because each individual step was within 10% but cumulative drift exceeds it.
         $baseline    = (int) config('netbazar.catalog_baseline_offers', 3069);
-        $previousMax = (int) max($baseline, DB::table('catalog_sync_runs')->max('offer_count') ?? 0);
+        $lastSuccess = (int) (DB::table('catalog_sync_runs')
+            ->where('report_json', 'like', '%"result":"success"%')
+            ->orderByDesc('id')
+            ->value('offer_count') ?? 0);
+        $previousMax = (int) max($baseline, $lastSuccess);
         $minimum     = (int) ceil($previousMax * 0.9);
 
         if ($count < $minimum) {
