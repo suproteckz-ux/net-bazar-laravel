@@ -5,7 +5,9 @@ namespace App\Filament\Resources\SeoProductResource\Pages;
 use App\Filament\Resources\SeoProductResource;
 use App\Models\ProductSeoOverride;
 use App\Models\SeoRevision;
+use App\Services\Seo\SeoGenerationService;
 use Filament\Actions\Action;
+use Filament\Notifications\Notification;
 use Filament\Resources\Pages\EditRecord;
 
 class EditSeoProduct extends EditRecord
@@ -15,8 +17,33 @@ class EditSeoProduct extends EditRecord
     protected function getHeaderActions(): array
     {
         return [
+            Action::make('generate_ai')
+                ->label('Сгенерировать SEO')
+                ->icon('heroicon-o-sparkles')
+                ->color('primary')
+                ->requiresConfirmation()
+                ->modalHeading('Сгенерировать SEO через AI?')
+                ->modalDescription('Результат будет сохранён как черновик. Текущие опубликованные данные не изменятся.')
+                ->action(function (SeoGenerationService $seoGen) {
+                    try {
+                        $override = $seoGen->generateForSku($this->record->sku, false);
+                        Notification::make()
+                            ->title('SEO сгенерировано (черновик)')
+                            ->body('Используемый провайдер: ' . config('seo.ai.provider'))
+                            ->success()
+                            ->send();
+                        $this->redirect($this->getResource()::getUrl('edit', ['record' => $this->record->sku]));
+                    } catch (\Throwable $e) {
+                        Notification::make()
+                            ->title('Ошибка генерации')
+                            ->body($e->getMessage())
+                            ->danger()
+                            ->send();
+                    }
+                }),
+
             Action::make('view_public')
-                ->label('Открыть страницу товара')
+                ->label('Открыть страницу')
                 ->icon('heroicon-o-arrow-top-right-on-square')
                 ->url(fn () => $this->record->url_slug
                     ? rtrim(config('netbazar.contact.site_url'), '/') . '/product/' . $this->record->url_slug
