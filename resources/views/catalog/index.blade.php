@@ -8,6 +8,11 @@
 @section('title', $pageTitle . ' — NetBazar')
 @section('meta_description', $catalogDescription)
 
+@if(!empty($q))
+{{-- Search results pages are unique content but not meaningful for crawling --}}
+@section('meta_robots', '<meta name="robots" content="noindex, follow">')
+@endif
+
 @push('meta_head')
 <meta property="og:type"        content="website">
 <meta property="og:title"       content="{{ $pageTitle . ' — NetBazar' }}">

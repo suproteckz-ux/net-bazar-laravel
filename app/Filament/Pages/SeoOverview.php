@@ -7,11 +7,15 @@ use Illuminate\Support\Facades\DB;
 
 class SeoOverview extends Page
 {
-    protected static ?string $navigationIcon  = 'heroicon-o-chart-bar';
+    protected static \BackedEnum|string|null $navigationIcon = 'heroicon-o-chart-bar';
     protected static ?string $navigationLabel = 'SEO Обзор';
-    protected static ?string $title           = 'SEO Обзор';
     protected static ?int    $navigationSort  = 1;
-    protected static string  $view            = 'filament.pages.seo-overview';
+    protected string  $view                   = 'filament.pages.seo-overview';
+
+    public function getTitle(): string
+    {
+        return 'SEO Обзор';
+    }
 
     public static function getNavigationGroup(): string|\UnitEnum|null
     {

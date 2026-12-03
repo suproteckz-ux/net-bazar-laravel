@@ -8,6 +8,10 @@
 @section('title', $seoTitle)
 @section('meta_description', $metaDescription)
 
+@if(!empty($q))
+@section('meta_robots', '<meta name="robots" content="noindex, follow">')
+@endif
+
 @push('meta_head')
 <meta property="og:type"        content="website">
 <meta property="og:title"       content="{{ $seoTitle }}">

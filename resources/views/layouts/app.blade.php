@@ -8,7 +8,17 @@
         <meta name="description" content="@yield('meta_description')">
     @endif
     @yield('meta_robots')
-    <link rel="canonical" href="{{ rtrim(config('netbazar.contact.site_url'), '/') . request()->getPathInfo() }}">
+    @php
+        // Canonical: include ?page=N for paginated pages (self-canonical per page).
+        // Strip all other query params (search, sort, filters) — those pages are not canonical.
+        $siteUrlBase  = rtrim(config('netbazar.contact.site_url'), '/');
+        $canonicalPath = $siteUrlBase . request()->getPathInfo();
+        $pageNum = request()->query('page');
+        if ($pageNum && is_numeric($pageNum) && (int)$pageNum > 1) {
+            $canonicalPath .= '?page=' . (int)$pageNum;
+        }
+    @endphp
+    <link rel="canonical" href="{{ $canonicalPath }}">
     @stack('meta_head')
 
     {{-- Fonts: Montserrat (display) + Manrope (text), Cyrillic subset --}}
