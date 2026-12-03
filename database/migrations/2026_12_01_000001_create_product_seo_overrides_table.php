@@ -11,6 +11,11 @@ return new class extends Migration
 {
     public function up(): void
     {
+        // Guard: if SCC already created this table on production, skip silently.
+        if (Schema::hasTable('product_seo_overrides')) {
+            return;
+        }
+
         Schema::create('product_seo_overrides', function (Blueprint $table) {
             $table->string('sku')->primary();
             $table->string('seo_title', 255)->nullable();
