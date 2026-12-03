@@ -1,6 +1,24 @@
 @extends('layouts.app')
 
+@php
+    $catalogDescription = 'Каталог товаров NetBazar — бытовая техника, офисные кресла, кулеры для воды, автохимия и автоаксессуары. Широкий выбор, доставка по Алматы и Казахстану.';
+    $siteUrl = rtrim(config('netbazar.contact.site_url'), '/');
+@endphp
+
 @section('title', $pageTitle . ' — NetBazar')
+@section('meta_description', $catalogDescription)
+
+@push('meta_head')
+<meta property="og:type"        content="website">
+<meta property="og:title"       content="{{ $pageTitle . ' — NetBazar' }}">
+<meta property="og:description" content="{{ $catalogDescription }}">
+<meta property="og:url"         content="{{ $siteUrl . '/catalog' }}">
+<meta property="og:site_name"   content="NetBazar">
+<meta property="og:locale"      content="ru_RU">
+<meta name="twitter:card"        content="summary">
+<meta name="twitter:title"       content="{{ $pageTitle . ' — NetBazar' }}">
+<meta name="twitter:description" content="{{ $catalogDescription }}">
+@endpush
 
 @section('content')
 <div class="nb-page">

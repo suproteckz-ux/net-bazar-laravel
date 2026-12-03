@@ -234,6 +234,49 @@ class ProductResource extends Resource
                     ])
                     ->columns(1),
 
+                // ── SEO ──────────────────────────────────────────────────────────────
+                Section::make('SEO')
+                    ->description('Данные хранятся в product_seo_overrides. Не перезаписываются импортом.')
+                    ->relationship('seoOverride')
+                    ->schema([
+                        TextInput::make('seo_title')
+                            ->label('Meta Title')
+                            ->maxLength(255)
+                            ->placeholder(fn (?Product $record) => $record ? $record->name . ' — NetBazar' : '')
+                            ->helperText('Рекомендуется 50–70 символов. Пусто — используется автоматический заголовок.')
+                            ->columnSpan(2),
+
+                        Textarea::make('meta_description')
+                            ->label('Meta Description')
+                            ->maxLength(500)
+                            ->rows(3)
+                            ->placeholder(fn (?Product $record) => $record
+                                ? (($record->brand && $record->brand !== 'No brand' ? $record->brand . ' ' : '') . $record->name . ' — купить в NetBazar. Доставка по Алматы и Казахстану.')
+                                : '')
+                            ->helperText('Рекомендуется 120–160 символов. Пусто — используется автоматическое описание.')
+                            ->columnSpan(2),
+
+                        TextInput::make('h1')
+                            ->label('SEO H1')
+                            ->maxLength(255)
+                            ->placeholder(fn (?Product $record) => $record ? $record->name : '')
+                            ->helperText('Пусто — используется исходное название товара.')
+                            ->columnSpan(2),
+
+                        \Filament\Forms\Components\Select::make('status')
+                            ->label('Статус SEO')
+                            ->options([
+                                'published'        => 'Опубликовано',
+                                'draft'            => 'Черновик',
+                                'pending_approval' => 'Ожидает согласования',
+                            ])
+                            ->default('published')
+                            ->columnSpan(1),
+                    ])
+                    ->columns(2)
+                    ->collapsed(fn (?Product $record) => $record === null)
+                    ->visible(fn (?Product $record) => $record !== null),
+
                 // ── Ручные категории ─────────────────────────────────────────────────
                 Section::make('Ручные категории')
                     ->description('Не перезаписываются при импорте из MarketRadar.')

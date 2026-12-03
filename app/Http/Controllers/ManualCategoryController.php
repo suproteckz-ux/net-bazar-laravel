@@ -58,7 +58,7 @@ class ManualCategoryController extends Controller
         $pageTitle       = $category->h1 ?: $category->name;
         $seoTitle        = $category->seo_title ?: ($category->name . ' — NetBazar');
         $metaDescription = $category->seo_description
-            ?: ('Купить ' . mb_strtolower($category->name) . ' в Алматы и с доставкой по Казахстану. Широкий выбор, гарантия качества — NetBazar.');
+            ?: ($category->name . ' в Алматы — широкий выбор, доставка по Казахстану. Лучшие цены в NetBazar.');
 
         return view('manual-category.show', compact(
             'category', 'products', 'pageTitle', 'seoTitle', 'metaDescription', 'q',

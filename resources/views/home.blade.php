@@ -1,6 +1,70 @@
 @extends('layouts.app')
 
-@section('title', 'NetBazar — бытовая техника, кресла, кулеры, химия и автоаксессуары в Казахстане')
+@php
+    $homeTitle       = 'NetBazar — бытовая техника, кресла, кулеры, химия и автоаксессуары в Казахстане';
+    $homeDescription = 'NetBazar — интернет-магазин бытовой техники, офисных кресел, кулеров для воды, автохимии и автоаксессуаров. Доставка по Алматы и Казахстану. Звоните или пишите в WhatsApp.';
+    $siteUrl         = rtrim(config('netbazar.contact.site_url'), '/');
+
+    $orgSchema = [
+        '@context' => 'https://schema.org',
+        '@type'    => 'Organization',
+        'name'     => 'NetBazar',
+        'url'      => $siteUrl . '/',
+        'logo'     => $siteUrl . '/images/logo.png',
+        'contactPoint' => [[
+            '@type'       => 'ContactPoint',
+            'telephone'   => config('netbazar.contact.phone'),
+            'contactType' => 'customer service',
+            'areaServed'  => 'KZ',
+            'availableLanguage' => 'Russian',
+        ]],
+        'address' => [
+            '@type'           => 'PostalAddress',
+            'streetAddress'   => 'ул. Муратбаева, 134, офис 211',
+            'addressLocality' => 'Алматы',
+            'addressCountry'  => 'KZ',
+        ],
+        'sameAs' => [
+            config('netbazar.contact.instagram_url'),
+        ],
+    ];
+
+    $webSiteSchema = [
+        '@context'        => 'https://schema.org',
+        '@type'           => 'WebSite',
+        'name'            => 'NetBazar',
+        'url'             => $siteUrl . '/',
+        'potentialAction' => [
+            '@type'       => 'SearchAction',
+            'target'      => [
+                '@type'       => 'EntryPoint',
+                'urlTemplate' => $siteUrl . '/catalog?q={search_term_string}',
+            ],
+            'query-input' => 'required name=search_term_string',
+        ],
+    ];
+
+    $homeJsonLd = json_encode([$orgSchema, $webSiteSchema], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+@endphp
+
+@section('title', $homeTitle)
+@section('meta_description', $homeDescription)
+
+@push('meta_head')
+<meta property="og:type"        content="website">
+<meta property="og:title"       content="{{ $homeTitle }}">
+<meta property="og:description" content="{{ $homeDescription }}">
+<meta property="og:url"         content="{{ $siteUrl . '/' }}">
+<meta property="og:site_name"   content="NetBazar">
+<meta property="og:locale"      content="ru_RU">
+<meta name="twitter:card"        content="summary">
+<meta name="twitter:title"       content="{{ $homeTitle }}">
+<meta name="twitter:description" content="{{ $homeDescription }}">
+@endpush
+
+@push('json_ld')
+<script type="application/ld+json">{!! $homeJsonLd !!}</script>
+@endpush
 
 @section('content')
 

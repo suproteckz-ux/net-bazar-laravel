@@ -1,6 +1,135 @@
 @extends('layouts.app')
 
-@section('title', $product->name . ' — NetBazar')
+@php
+    // ── SEO values with fallbacks ─────────────────────────────────────────────
+    $seoH1   = !empty($product->seo_h1) ? $product->seo_h1 : $product->name;
+    $seoTitle = !empty($product->seo_title) ? $product->seo_title : ($product->name . ' — NetBazar');
+
+    $brand = (!empty($product->brand) && $product->brand !== 'No brand') ? $product->brand : null;
+
+    // Last crumb name as category hint
+    $categoryHint = '';
+    if (!empty($kaspiCrumbs)) {
+        $lastCrumb = end($kaspiCrumbs);
+        $categoryHint = $lastCrumb->name ?? '';
+    } elseif (!empty($product->category_name)) {
+        $categoryHint = $product->category_name;
+    }
+
+    // Auto meta_description: editorial > seo_override > fallback
+    if (!empty($product->seo_meta_description)) {
+        $metaDescription = $product->seo_meta_description;
+    } else {
+        $descParts = array_filter([$brand, $product->name]);
+        $metaDescription = implode(' ', $descParts) . ' — купить в NetBazar.';
+        if ($categoryHint) {
+            $metaDescription .= ' ' . $categoryHint . '.';
+        }
+        $metaDescription .= ' Доставка по Алматы и Казахстану.';
+    }
+
+    // OG image — absolute URL
+    $siteUrl = rtrim(config('netbazar.contact.site_url'), '/');
+    $ogImage = '';
+    if (!empty($photos)) {
+        $p = $photos[0];
+        $ogImage = str_starts_with($p, 'http') ? $p : $siteUrl . $p;
+    }
+
+    $canonicalUrl = $siteUrl . '/product/' . ($product->url_slug ?? rawurlencode($product->sku));
+
+    // ── Schema.org ───────────────────────────────────────────────────────────
+    $availability = 'https://schema.org/OutOfStock';
+    if ($product->present) {
+        $availability = match($product->stock_state ?? '') {
+            'in_stock'     => 'https://schema.org/InStock',
+            'preorder'     => 'https://schema.org/PreOrder',
+            'out_of_stock' => 'https://schema.org/OutOfStock',
+            default        => ($product->available ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock'),
+        };
+    }
+
+    $productSchema = [
+        '@context' => 'https://schema.org/',
+        '@type'    => 'Product',
+        'name'     => $product->name,
+        'description' => $metaDescription,
+        'sku'      => $product->sku,
+        'url'      => $canonicalUrl,
+    ];
+    if (!empty($photos)) {
+        $productSchema['image'] = array_map(
+            fn($ph) => str_starts_with($ph, 'http') ? $ph : $siteUrl . $ph,
+            $photos
+        );
+    }
+    if ($brand) {
+        $productSchema['brand'] = ['@type' => 'Brand', 'name' => $brand];
+    }
+    if ($product->present || in_array($product->stock_state ?? '', ['in_stock', 'preorder'])) {
+        $productSchema['offers'] = [
+            '@type'         => 'Offer',
+            'url'           => $canonicalUrl,
+            'priceCurrency' => 'KZT',
+            'price'         => (float) $product->price_kzt,
+            'availability'  => $availability,
+            'itemCondition' => 'https://schema.org/NewCondition',
+            'seller'        => ['@type' => 'Organization', 'name' => 'NetBazar'],
+        ];
+    }
+
+    // BreadcrumbList
+    $bcItems = [
+        ['@type' => 'ListItem', 'position' => 1, 'name' => 'Главная',  'item' => $siteUrl . '/'],
+        ['@type' => 'ListItem', 'position' => 2, 'name' => 'Каталог',  'item' => $siteUrl . '/catalog'],
+    ];
+    $pos = 3;
+    foreach ($kaspiCrumbs as $crumb) {
+        $bcItems[] = [
+            '@type'    => 'ListItem',
+            'position' => $pos++,
+            'name'     => $crumb->name,
+            'item'     => !empty($crumb->url_slug)
+                ? $siteUrl . '/catalog/' . $crumb->url_slug
+                : $siteUrl . '/catalog?category=' . $crumb->id,
+        ];
+    }
+    $bcItems[] = ['@type' => 'ListItem', 'position' => $pos, 'name' => $product->name, 'item' => $canonicalUrl];
+
+    $breadcrumbSchema = [
+        '@context'        => 'https://schema.org/',
+        '@type'           => 'BreadcrumbList',
+        'itemListElement' => $bcItems,
+    ];
+
+    $jsonLdOutput = json_encode([$productSchema, $breadcrumbSchema], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+@endphp
+
+@section('title', $seoTitle)
+@section('meta_description', $metaDescription)
+
+@push('meta_head')
+<meta property="og:type"        content="product">
+<meta property="og:title"       content="{{ $seoTitle }}">
+<meta property="og:description" content="{{ $metaDescription }}">
+<meta property="og:url"         content="{{ $canonicalUrl }}">
+<meta property="og:site_name"   content="NetBazar">
+<meta property="og:locale"      content="ru_RU">
+@if($ogImage)
+<meta property="og:image"       content="{{ $ogImage }}">
+<meta property="og:image:alt"   content="{{ $product->name }}">
+@endif
+<meta name="twitter:card"        content="summary_large_image">
+<meta name="twitter:title"       content="{{ $seoTitle }}">
+<meta name="twitter:description" content="{{ $metaDescription }}">
+@if($ogImage)
+<meta name="twitter:image"       content="{{ $ogImage }}">
+@endif
+@endpush
+
+@push('json_ld')
+<script type="application/ld+json">{!! $jsonLdOutput !!}</script>
+@endpush
 
 @section('content')
 <div class="nb-page">
@@ -62,7 +191,7 @@
                 <p class="nb-pdp__brand">{{ mb_strtoupper($product->brand) }}</p>
             @endif
 
-            <h1 class="nb-pdp__title">{{ $product->name }}</h1>
+            <h1 class="nb-pdp__title">{{ $seoH1 }}</h1>
 
             <div class="nb-pdp__meta">
                 <span>Арт.: <b>{{ $product->sku }}</b></span>

@@ -243,7 +243,7 @@ class CatalogController extends Controller
         $displayName = $kaspiCat->display_name;
         $pageTitle   = $kaspiCat->h1 ?: $displayName;
         $seoTitle    = $kaspiCat->seo_title ?: ($displayName . ' — NetBazar');
-        $metaDescription = $kaspiCat->meta_description ?: ('Купить ' . mb_strtolower($displayName) . ' в Алматы и с доставкой по Казахстану. Широкий выбор, гарантия качества — NetBazar.');
+        $metaDescription = $kaspiCat->meta_description ?: ($displayName . ' в Алматы — широкий выбор, доставка по Казахстану. Лучшие цены в NetBazar.');
         $seoText     = $kaspiCat->seo_text;
 
         return view('catalog.category', compact(

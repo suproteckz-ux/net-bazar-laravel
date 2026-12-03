@@ -1,8 +1,24 @@
 @extends('layouts.app')
 
-@section('title', $seoTitle)
+@php
+    $siteUrl = rtrim(config('netbazar.contact.site_url'), '/');
+    $manCatCanonical = $siteUrl . '/category/' . $category->slug;
+@endphp
 
+@section('title', $seoTitle)
 @section('meta_description', $metaDescription)
+
+@push('meta_head')
+<meta property="og:type"        content="website">
+<meta property="og:title"       content="{{ $seoTitle }}">
+<meta property="og:description" content="{{ $metaDescription }}">
+<meta property="og:url"         content="{{ $manCatCanonical }}">
+<meta property="og:site_name"   content="NetBazar">
+<meta property="og:locale"      content="ru_RU">
+<meta name="twitter:card"        content="summary">
+<meta name="twitter:title"       content="{{ $seoTitle }}">
+<meta name="twitter:description" content="{{ $metaDescription }}">
+@endpush
 
 @section('content')
 <div class="nb-page">

@@ -45,6 +45,7 @@ class AdminPanelProvider extends PanelProvider
             ->navigationGroups([
                 NavigationGroup::make('Продажи'),
                 NavigationGroup::make('Каталог'),
+                NavigationGroup::make('SEO и продвижение'),
                 NavigationGroup::make('Интеграции'),
                 NavigationGroup::make('Система'),
             ])

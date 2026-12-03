@@ -9,6 +9,7 @@
     @endif
     @yield('meta_robots')
     <link rel="canonical" href="{{ rtrim(config('netbazar.contact.site_url'), '/') . request()->getPathInfo() }}">
+    @stack('meta_head')
 
     {{-- Fonts: Montserrat (display) + Manrope (text), Cyrillic subset --}}
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -287,6 +288,7 @@
 
 <script src="/js/storefront.js?v={{ filemtime(public_path('js/storefront.js')) }}" defer></script>
 @stack('analytics')
+@stack('json_ld')
 <x-cookie-banner />
 </body>
 </html>

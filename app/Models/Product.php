@@ -51,4 +51,9 @@ class Product extends Model
             'manual_category_id'
         )->withPivot('sort_order');
     }
+
+    public function seoOverride(): \Illuminate\Database\Eloquent\Relations\HasOne
+    {
+        return $this->hasOne(ProductSeoOverride::class, 'sku', 'sku');
+    }
 }

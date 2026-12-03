@@ -1,0 +1,62 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class ProductSeoOverride extends Model
+{
+    protected $table      = 'product_seo_overrides';
+    protected $primaryKey = 'sku';
+    protected $keyType    = 'string';
+    public    $incrementing = false;
+
+    protected $fillable = [
+        'sku',
+        'seo_title',
+        'meta_description',
+        'h1',
+        'status',
+        'applied_by',
+        'applied_version',
+        'ai_generated',
+        'ai_model',
+        'generated_at',
+        'approved_by',
+        'approved_at',
+    ];
+
+    protected $casts = [
+        'ai_generated' => 'boolean',
+        'generated_at' => 'datetime',
+        'approved_at'  => 'datetime',
+    ];
+
+    public function product(): BelongsTo
+    {
+        return $this->belongsTo(Product::class, 'sku', 'sku');
+    }
+
+    public function revisions(): HasMany
+    {
+        return $this->hasMany(SeoRevision::class, 'sku', 'sku');
+    }
+
+    // Returns true when this override provides all three core SEO fields
+    public function isComplete(): bool
+    {
+        return !empty($this->seo_title)
+            && !empty($this->meta_description)
+            && !empty($this->h1);
+    }
+
+    // Returns true when at least one field is filled
+    public function isPartial(): bool
+    {
+        return !empty($this->seo_title)
+            || !empty($this->meta_description)
+            || !empty($this->h1);
+    }
+}
