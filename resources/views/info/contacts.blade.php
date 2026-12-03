@@ -1,7 +1,26 @@
 @extends('layouts.app')
 
-@section('title', 'Контакты NetBazar — адрес, телефон и график работы в Алматы')
-@section('meta_description', 'Контакты интернет-магазина NetBazar в Алматы. Адрес: ул. Муратбаева, 134, офис 211. Телефон +7 (778) 492-11-13. График работы, карта 2GIS, WhatsApp.')
+@php
+    $seo = $seo ?? [];
+    $pageTitle = $seo['seo_title'] ?? 'Контакты NetBazar — адрес, телефон и график работы в Алматы';
+    $pageDesc  = $seo['meta_description'] ?? 'Контакты интернет-магазина NetBazar в Алматы. Адрес: ул. Муратбаева, 134, офис 211. Телефон +7 (778) 492-11-13. График работы и WhatsApp.';
+    $siteUrl   = rtrim(config('netbazar.contact.site_url'), '/');
+@endphp
+
+@section('title', $pageTitle)
+@section('meta_description', $pageDesc)
+
+@push('meta_head')
+<meta property="og:type"        content="website">
+<meta property="og:title"       content="{{ $pageTitle }}">
+<meta property="og:description" content="{{ $pageDesc }}">
+<meta property="og:url"         content="{{ $siteUrl . '/contacts' }}">
+<meta property="og:site_name"   content="NetBazar">
+<meta property="og:locale"      content="ru_RU">
+<meta name="twitter:card"        content="summary">
+<meta name="twitter:title"       content="{{ $pageTitle }}">
+<meta name="twitter:description" content="{{ $pageDesc }}">
+@endpush
 
 @section('content')
 @php $contact = config('netbazar.contact'); @endphp

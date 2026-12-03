@@ -1,7 +1,26 @@
 @extends('layouts.app')
 
-@section('title', 'Доставка и оплата — NetBazar Алматы')
-@section('meta_description', 'Доставка товаров NetBazar по Алматы и Казахстану. Самовывоз, доставка по Алматы от 2 000 ₸, бесплатная доставка при заказе свыше 20 000 ₸. Наличные, Kaspi QR, безналичная оплата.')
+@php
+    $seo = $seo ?? [];
+    $pageTitle = $seo['seo_title'] ?? 'Доставка и оплата — NetBazar Алматы';
+    $pageDesc  = $seo['meta_description'] ?? 'Доставка товаров NetBazar по Алматы и Казахстану. Самовывоз, доставка по Алматы. Наличные, Kaspi QR, безналичная оплата.';
+    $siteUrl   = rtrim(config('netbazar.contact.site_url'), '/');
+@endphp
+
+@section('title', $pageTitle)
+@section('meta_description', $pageDesc)
+
+@push('meta_head')
+<meta property="og:type"        content="website">
+<meta property="og:title"       content="{{ $pageTitle }}">
+<meta property="og:description" content="{{ $pageDesc }}">
+<meta property="og:url"         content="{{ $siteUrl . '/delivery-payment' }}">
+<meta property="og:site_name"   content="NetBazar">
+<meta property="og:locale"      content="ru_RU">
+<meta name="twitter:card"        content="summary">
+<meta name="twitter:title"       content="{{ $pageTitle }}">
+<meta name="twitter:description" content="{{ $pageDesc }}">
+@endpush
 
 @section('content')
 <div class="nb-page">
