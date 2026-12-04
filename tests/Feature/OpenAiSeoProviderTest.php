@@ -439,6 +439,12 @@ class OpenAiSeoProviderTest extends TestCase
                         'warnings' => [], 'missing_information' => [],
                     ];
                 }
+                public function generateCategorySeo(array $d): array {
+                    return ['seo_title' => '', 'meta_description' => '', 'h1' => '',
+                        'editorial_description' => '', 'primary_keyword' => '',
+                        'secondary_keywords' => [], 'search_intent' => 'commercial',
+                        'warnings' => [], 'missing_information' => []];
+                }
             };
         });
 

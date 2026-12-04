@@ -7,6 +7,24 @@ namespace App\Services\Seo;
 // without real API calls or cost. Does NOT use unconfirmed marketing claims.
 class MockSeoAiProvider implements SeoAiProvider
 {
+    public function generateCategorySeo(array $categoryData): array
+    {
+        $name  = $categoryData['name'] ?? 'Категория';
+        $count = $categoryData['product_count'] ?? 0;
+
+        return [
+            'seo_title'             => mb_substr("Купить {$name} в Алматы — NetBazar", 0, 70),
+            'meta_description'      => mb_substr("Широкий выбор {$name} в интернет-магазине NetBazar в Алматы. {$count} товаров. Доставка по Казахстану.", 0, 160),
+            'h1'                    => $name,
+            'editorial_description' => "[MOCK] Категория «{$name}». Замените на реальный контент после подключения OpenAI.",
+            'primary_keyword'       => mb_strtolower("купить {$name} алматы"),
+            'secondary_keywords'    => [mb_strtolower("{$name} цена"), mb_strtolower("{$name} казахстан")],
+            'search_intent'         => 'commercial',
+            'warnings'              => ['Mock-провайдер: контент не предназначен для публикации.'],
+            'missing_information'   => [],
+        ];
+    }
+
     public function generateProductSeo(array $productData): array
     {
         $name     = $productData['name'] ?? 'Товар';

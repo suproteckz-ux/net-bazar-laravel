@@ -78,16 +78,32 @@ class AiUsageLog extends Model
 
     public static function todayCostUsd(): float
     {
-        return (float) static::where('status', 'success')
+        $success = (float) static::where('status', 'success')
             ->whereDate('created_at', today())
             ->sum('cost_usd');
+
+        // Include recent reservations (< 5 min old) so concurrent workers respect the budget limit
+        $reserved = (float) static::where('status', 'reserved')
+            ->whereDate('created_at', today())
+            ->where('created_at', '>=', now()->subMinutes(5))
+            ->sum('cost_usd');
+
+        return $success + $reserved;
     }
 
     public static function monthCostUsd(): float
     {
-        return (float) static::where('status', 'success')
+        $success = (float) static::where('status', 'success')
             ->whereYear('created_at', now()->year)
             ->whereMonth('created_at', now()->month)
             ->sum('cost_usd');
+
+        $reserved = (float) static::where('status', 'reserved')
+            ->whereYear('created_at', now()->year)
+            ->whereMonth('created_at', now()->month)
+            ->where('created_at', '>=', now()->subMinutes(5))
+            ->sum('cost_usd');
+
+        return $success + $reserved;
     }
 }

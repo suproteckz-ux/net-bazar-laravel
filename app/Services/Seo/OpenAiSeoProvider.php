@@ -18,13 +18,13 @@ class OpenAiSeoProvider implements SeoAiProvider
     private float  $temperature;
     private int    $timeout;
     private int    $retries;
+    private ?string $customProductPrompt   = null;
+    private ?string $customCategoryPrompt  = null;
 
-    public const PROMPT_VERSION = '2.1';
+    public const PROMPT_VERSION = '3.0';
 
     // JSON Schema for Structured Outputs (strict=true).
-    // Rules: ALL properties must be in required; additionalProperties=false on every object;
-    // nullable fields use anyOf:[{type:null},{...}].
-    // Ref: https://platform.openai.com/docs/guides/structured-outputs
+    // ALL properties must be listed in required; additionalProperties=false on every object.
     private const RESPONSE_SCHEMA = [
         'type'                 => 'object',
         'additionalProperties' => false,
@@ -33,7 +33,7 @@ class OpenAiSeoProvider implements SeoAiProvider
             'primary_keyword', 'secondary_keywords', 'search_intent',
             'warnings', 'missing_information',
         ],
-        'properties'           => [
+        'properties' => [
             'seo_title'             => ['type' => 'string'],
             'meta_description'      => ['type' => 'string'],
             'h1'                    => ['type' => 'string'],
@@ -48,32 +48,54 @@ class OpenAiSeoProvider implements SeoAiProvider
 
     public function __construct()
     {
-        // Read from DB settings first, fall back to .env / config
         try {
             $s = SeoAiSetting::current();
-            $this->apiKey      = $s->resolvedApiKey();
-            $this->model       = $s->model;
-            $this->maxTokens   = $s->max_tokens;
-            $this->timeout     = $s->timeout_seconds;
-            $this->retries     = $s->retries;
+            $this->apiKey               = $s->resolvedApiKey();
+            $this->model                = $s->model;
+            $this->maxTokens            = $s->max_tokens;
+            $this->timeout              = $s->timeout_seconds;
+            $this->retries              = $s->retries;
+            $this->customProductPrompt  = $s->system_prompt_product ?: null;
+            $this->customCategoryPrompt = $s->system_prompt_category ?: null;
         } catch (\Throwable) {
-            $this->apiKey      = config('seo.ai.api_key', '');
-            $this->model       = config('seo.ai.model', 'gpt-4o-mini');
-            $this->maxTokens   = config('seo.ai.max_tokens', 1200);
-            $this->timeout     = config('seo.ai.timeout', 45);
-            $this->retries     = config('seo.ai.retries', 2);
+            $this->apiKey    = config('seo.ai.api_key', '');
+            $this->model     = config('seo.ai.model', 'gpt-4o-mini');
+            $this->maxTokens = config('seo.ai.max_tokens', 1200);
+            $this->timeout   = config('seo.ai.timeout', 45);
+            $this->retries   = config('seo.ai.retries', 2);
         }
         $this->temperature = 0.3;
     }
 
     public function generateProductSeo(array $productData): array
     {
+        $prompt     = $this->buildProductPrompt($productData);
+        $systemMsg  = $this->customProductPrompt ?? $this->defaultProductSystemPrompt();
+        return $this->callApi($prompt, $systemMsg, 'product', $productData['sku'] ?? null, $productData);
+    }
+
+    public function generateCategorySeo(array $categoryData): array
+    {
+        $prompt    = $this->buildCategoryPrompt($categoryData);
+        $systemMsg = $this->customCategoryPrompt ?? $this->defaultCategorySystemPrompt();
+        return $this->callApi($prompt, $systemMsg, 'category', 'category-' . ($categoryData['id'] ?? 'unknown'), $categoryData);
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // Core API call with retry, budget reservation, error handling
+    // ─────────────────────────────────────────────────────────────────
+
+    private function callApi(string $prompt, string $systemMsg, string $entityType, ?string $entityId, array $data): array
+    {
         if (empty($this->apiKey)) {
             throw new \RuntimeException('OpenAI API Key не задан. Введите ключ в «Настройки AI».');
         }
 
-        $prompt  = $this->buildPrompt($productData);
-        $attempt = 0;
+        // Pre-flight budget reservation: insert a 'reserved' row before the API call.
+        // This prevents concurrent workers from both passing the budget check and double-spending.
+        $reservationId = $this->createReservation($entityType, $entityId);
+
+        $attempt   = 0;
         $lastError = null;
         $startTime = microtime(true);
 
@@ -84,7 +106,7 @@ class OpenAiSeoProvider implements SeoAiProvider
                     ->post('https://api.openai.com/v1/chat/completions', [
                         'model'    => $this->model,
                         'messages' => [
-                            ['role' => 'system', 'content' => $this->systemPrompt()],
+                            ['role' => 'system', 'content' => $systemMsg],
                             ['role' => 'user',   'content' => $prompt],
                         ],
                         'max_tokens'      => $this->maxTokens,
@@ -105,17 +127,16 @@ class OpenAiSeoProvider implements SeoAiProvider
                 $inputTokens  = (int) ($usage['prompt_tokens'] ?? 0);
                 $outputTokens = (int) ($usage['completion_tokens'] ?? 0);
                 $durationMs   = (int) ((microtime(true) - $startTime) * 1000);
-
                 $finishReason = $response->json('choices.0.finish_reason', 'stop');
 
-                // Refusal: model declined to generate
                 if ($finishReason === 'refusal') {
                     $refusalMsg = $response->json('choices.0.message.refusal', '');
+                    $this->resolveReservation($reservationId, 0, 0, 'error', 'Refusal: ' . $refusalMsg);
                     throw new \RuntimeException('AI отказался от генерации: ' . mb_substr($refusalMsg, 0, 200));
                 }
 
-                // length: output was truncated — JSON will likely be malformed
                 if ($finishReason === 'length') {
+                    $this->resolveReservation($reservationId, 0, 0, 'error', 'finish_reason=length');
                     throw new \RuntimeException('AI ответ обрезан (finish_reason=length). Уменьшите max_tokens или сократите промпт.');
                 }
 
@@ -123,46 +144,26 @@ class OpenAiSeoProvider implements SeoAiProvider
                 $parsed  = json_decode($content, true);
 
                 if (!is_array($parsed)) {
+                    $this->resolveReservation($reservationId, 0, 0, 'error', 'Invalid JSON response');
                     throw new \RuntimeException('AI вернул не-JSON ответ: ' . mb_substr($content, 0, 200));
                 }
 
-                $result = $this->normalise($parsed, $productData);
+                // Update reservation to actual cost (replaces legacy AiUsageLog::record() call)
+                $this->resolveReservation($reservationId, $inputTokens, $outputTokens, 'success', null, $durationMs);
 
-                // Track usage
-                try {
-                    AiUsageLog::record(
-                        provider:      'openai',
-                        model:         $this->model,
-                        inputTokens:   $inputTokens,
-                        outputTokens:  $outputTokens,
-                        status:        'success',
-                        entityType:    'product',
-                        entityId:      $productData['sku'] ?? null,
-                        promptVersion: self::PROMPT_VERSION,
-                        durationMs:    $durationMs,
-                    );
-                } catch (\Throwable) {
-                    // Non-fatal: usage tracking failure must not stop generation
-                }
-
-                return $result;
+                return $this->normalise($parsed, $data);
 
             } catch (RequestException $e) {
                 $lastError = $e;
                 $status    = $e->response?->status() ?? 0;
 
-                // HTTP 400: bad request — schema or parameter error, retrying won't help
                 if ($status === 400) {
-                    $apiMsg = $e->response?->json('error.message', 'Invalid request');
-                    Log::error('SEO AI: bad request (HTTP 400)', [
-                        'sku'     => $productData['sku'] ?? '',
-                        'api_msg' => $apiMsg,
-                    ]);
+                    $apiMsg    = $e->response?->json('error.message', 'Invalid request');
                     $lastError = new \RuntimeException('OpenAI отклонил запрос (HTTP 400): ' . $apiMsg);
-                    break;
+                    Log::error('SEO AI: bad request (HTTP 400)', ['entity_id' => $entityId, 'api_msg' => $apiMsg]);
+                    break; // no retry for schema errors
                 }
 
-                // HTTP 429: rate limited — exponential back-off, then give up
                 if ($status === 429 && $attempt < $this->retries) {
                     sleep(min(2 ** $attempt * 3, 30));
                     $attempt++;
@@ -170,7 +171,7 @@ class OpenAiSeoProvider implements SeoAiProvider
                 }
 
                 if (in_array($status, [401, 403])) {
-                    Log::error('SEO AI: auth error', ['status' => $status, 'sku' => $productData['sku'] ?? '']);
+                    Log::error('SEO AI: auth error', ['status' => $status, 'entity_id' => $entityId]);
                     break;
                 }
 
@@ -186,57 +187,138 @@ class OpenAiSeoProvider implements SeoAiProvider
             }
         }
 
-        // Track failure
-        try {
-            AiUsageLog::record(
-                provider:    'openai',
-                model:       $this->model,
-                inputTokens: 0, outputTokens: 0,
-                status:      'error',
-                entityType:  'product',
-                entityId:    $productData['sku'] ?? null,
-                errorMessage: $lastError?->getMessage(),
-                promptVersion: self::PROMPT_VERSION,
-            );
-        } catch (\Throwable) {}
+        $errMsg = $lastError?->getMessage();
+        $this->resolveReservation($reservationId, 0, 0, 'error', $errMsg);
 
-        Log::error('SEO AI: generation failed', [
-            'sku'   => $productData['sku'] ?? '',
-            'error' => $lastError?->getMessage(),
-        ]);
-
-        throw new \RuntimeException('SEO AI генерация не удалась: ' . $lastError?->getMessage());
+        Log::error('SEO AI: generation failed', ['entity_id' => $entityId, 'error' => $errMsg]);
+        throw new \RuntimeException('SEO AI генерация не удалась: ' . $errMsg);
     }
 
-    private function systemPrompt(): string
+    // ─────────────────────────────────────────────────────────────────
+    // Budget reservation helpers
+    // ─────────────────────────────────────────────────────────────────
+
+    private function createReservation(string $entityType, ?string $entityId): ?int
+    {
+        try {
+            // Conservative estimate: average prompt ~600 tokens + full max output
+            $estimatedCost = AiUsageLog::estimateCost($this->model, 600, $this->maxTokens);
+            $log = AiUsageLog::create([
+                'entity_type'    => $entityType,
+                'entity_id'      => $entityId,
+                'provider'       => 'openai',
+                'model'          => $this->model,
+                'input_tokens'   => 0,
+                'output_tokens'  => 0,
+                'cost_usd'       => $estimatedCost,
+                'status'         => 'reserved',
+                'prompt_version' => self::PROMPT_VERSION,
+            ]);
+            return $log->id;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function resolveReservation(?int $reservationId, int $input, int $output, string $status, ?string $error, int $durationMs = 0): void
+    {
+        if (!$reservationId) {
+            return;
+        }
+        try {
+            AiUsageLog::where('id', $reservationId)->update([
+                'input_tokens'  => $input,
+                'output_tokens' => $output,
+                'cost_usd'      => AiUsageLog::estimateCost($this->model, $input, $output),
+                'duration_ms'   => $durationMs,
+                'status'        => $status,
+                'error_message' => $error,
+            ]);
+        } catch (\Throwable) {
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // System prompts
+    // ─────────────────────────────────────────────────────────────────
+
+    private function defaultProductSystemPrompt(): string
     {
         return <<<'PROMPT'
 Ты — опытный SEO-копирайтер для казахстанского интернет-магазина NetBazar (Алматы, Казахстан).
 
-ЗАДАЧА: Написать SEO-контент на русском языке для конкретного товара из каталога.
+ЗАДАЧА: написать SEO-контент на русском языке для конкретного товара.
 
-ОБЯЗАТЕЛЬНЫЕ ТРЕБОВАНИЯ:
-- Язык: русский, грамотный, естественный
+ТРЕБОВАНИЯ К ЯЗЫКУ И СТИЛЮ:
+- Русский язык, грамотный, естественный, без шаблонных фраз
 - Целевой рынок: Казахстан, г. Алматы
-- НЕ придумывай бренды, характеристики, цены или гарантии, которых нет в исходных данных
-- НЕ добавляй текст "No brand" в SEO-контент
-- НЕ используй неподтверждённые утверждения: "лучшая цена", "самая низкая цена", "официальный дилер", "гарантированное наличие", "бесплатная доставка", "оригинальный товар", "№1 в Казахстане"
-- НЕ копируй одинаковые фразы во все поля
-- НЕ перечисляй все характеристики в meta_description — выбери 2–3 ключевых
+- НЕ придумывай бренды, характеристики, цены, гарантии или технические данные, которых нет в исходных данных
+- НЕ добавляй текст "No brand" в SEO-контент — если бренда нет, просто опусти
+- Пиши конкретно о товаре, избегай размытых обобщений
+
+ЗАПРЕЩЁННЫЕ ФРАЗЫ (не использовать нигде):
+- "лучшая цена", "самая низкая цена", "отличная цена"
+- "официальный дилер", "официальный магазин", "авторизованный дистрибьютор"
+- "гарантированное наличие", "всегда в наличии"
+- "бесплатная доставка" (если это не подтверждено в данных)
+- "оригинальный товар", "оригинал"
+- "№1 в Казахстане", "лучший в Казахстане"
+- "заказывайте прямо сейчас", "не пропустите шанс", "успейте купить"
+- "высокое качество", "отличное качество" (без подтверждённых фактов)
+
+ПРОТИВОРЕЧИЯ: если в данных товара есть противоречие (например, в названии «60×80 см», а в описании «80×60»), добавь в поле warnings конкретное предупреждение.
 
 ТРЕБОВАНИЯ К ПОЛЯМ:
-- seo_title: 50–70 символов, конкретное название + бренд (если есть) + NetBazar
-- meta_description: 120–160 символов, конкретный товар + ключевые характеристики + призыв
-- h1: 30–80 символов, понятный покупателю заголовок
-- editorial_description: 100–300 слов, полезный текст для покупателя (что это, зачем, особенности)
-- primary_keyword: главный поисковый запрос
+- seo_title: 50–70 символов, конкретный товар + бренд (если есть) + NetBazar; не копировать h1
+- meta_description: 120–160 символов, 2–3 ключевых параметра + мягкий призыв к действию
+- h1: 30–80 символов, понятный покупателю заголовок страницы товара
+- editorial_description: 100–300 слов — что это, зачем нужно, ключевые особенности; только из подтверждённых данных
+- primary_keyword: главный поисковый запрос под этот товар
 - secondary_keywords: 2–5 дополнительных запросов
 - search_intent: "commercial" / "informational" / "navigational"
-- warnings: массив предупреждений если данных недостаточно или есть сомнения
+- warnings: предупреждения если данных недостаточно, есть противоречия или сомнения в фактах
+- missing_information: чего не хватает для качественного SEO (пустой массив если всё есть)
+
+ПОВЕДЕНИЕ ПРИ СКУДНЫХ ДАННЫХ:
+Если товар без бренда, без описания и без характеристик — опирайся только на название и категорию.
+Добавь в missing_information конкретный список недостающих данных.
+Не придумывай характеристики — лучше короткий точный текст, чем длинный неточный.
 PROMPT;
     }
 
-    private function buildPrompt(array $data): string
+    private function defaultCategorySystemPrompt(): string
+    {
+        return <<<'PROMPT'
+Ты — опытный SEO-копирайтер для казахстанского интернет-магазина NetBazar (Алматы, Казахстан).
+
+ЗАДАЧА: написать SEO-контент для страницы категории товаров.
+
+ТРЕБОВАНИЯ:
+- Русский язык, грамотный, естественный
+- Контент должен описывать ассортимент категории, а не один конкретный товар
+- НЕ перечисляй конкретные SKU или внутренние артикулы
+- Целевой рынок: Казахстан, г. Алматы
+
+ЗАПРЕЩЁННЫЕ ФРАЗЫ: "лучшая цена", "самая низкая цена", "официальный дилер", "№1 в Казахстане", "заказывайте прямо сейчас"
+
+ТРЕБОВАНИЯ К ПОЛЯМ:
+- seo_title: 50–70 символов, "Купить [категория] в Алматы — NetBazar" или вариация
+- meta_description: 120–160 символов, что можно найти в категории + количество товаров (если передано) + призыв
+- h1: 30–60 символов, понятный заголовок категории
+- editorial_description: 80–200 слов — для чего нужны товары этой категории, на что обращать внимание при выборе, кому подойдёт
+- primary_keyword: главный запрос для этой категории
+- secondary_keywords: 2–4 дополнительных запроса
+- search_intent: "commercial"
+- warnings: предупреждения если данных недостаточно
+- missing_information: пустой массив если всё есть
+PROMPT;
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // Prompt builders
+    // ─────────────────────────────────────────────────────────────────
+
+    private function buildProductPrompt(array $data): string
     {
         $brand = ($data['brand'] ?? null) && ($data['brand'] !== 'No brand') ? $data['brand'] : null;
 
@@ -284,11 +366,34 @@ PROMPT;
         return implode("\n", $lines);
     }
 
-    private function normalise(array $parsed, array $productData): array
+    private function buildCategoryPrompt(array $data): string
     {
-        $brand = ($productData['brand'] ?? null) && ($productData['brand'] !== 'No brand')
-                     ? $productData['brand'] : null;
-        $name  = $productData['name'] ?? 'Товар';
+        $lines = [
+            'КАТЕГОРИЯ ДЛЯ SEO-ОПТИМИЗАЦИИ:',
+            'Название категории: ' . ($data['name'] ?? ''),
+        ];
+
+        if (!empty($data['path'])) {
+            $lines[] = 'Путь в дереве: ' . $data['path'];
+        }
+        if (!empty($data['product_count'])) {
+            $lines[] = 'Товаров в категории: ' . $data['product_count'];
+        }
+        if (!empty($data['sample_products'])) {
+            $lines[] = 'Примеры товаров: ' . implode(', ', array_slice((array) $data['sample_products'], 0, 5));
+        }
+
+        return implode("\n", $lines);
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // Response normalisation
+    // ─────────────────────────────────────────────────────────────────
+
+    private function normalise(array $parsed, array $data): array
+    {
+        $brand = ($data['brand'] ?? null) && ($data['brand'] !== 'No brand') ? $data['brand'] : null;
+        $name  = $data['name'] ?? 'Товар';
 
         return [
             'seo_title'             => $this->str($parsed['seo_title'] ?? null) ?: mb_substr(($brand ? $brand . ' ' : '') . $name . ' — NetBazar', 0, 70),

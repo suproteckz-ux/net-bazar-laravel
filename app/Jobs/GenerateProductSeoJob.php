@@ -2,6 +2,8 @@
 
 namespace App\Jobs;
 
+use App\Models\ProductSeoOverride;
+use App\Models\SeoGenerationBatch;
 use App\Services\Seo\SeoGenerationService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -20,14 +22,32 @@ class GenerateProductSeoJob implements ShouldQueue
     public function __construct(
         public readonly string $sku,
         public readonly bool   $overwritePublished = false,
+        public readonly ?int   $batchId = null,
     ) {}
 
     public function handle(SeoGenerationService $seoGen): void
     {
+        $existing = ProductSeoOverride::find($this->sku);
+
+        // Skip products with COMPLETE published SEO when not forced
+        if (!$this->overwritePublished && $existing?->status === 'published' && $existing->isComplete()) {
+            Log::info("GenerateProductSeoJob: skipped complete published SEO for {$this->sku}");
+            $this->updateBatch('skipped');
+            return;
+        }
+
+        // For published but INCOMPLETE SEO, allow overwriting so mass generation improves it.
+        // The service's default protection would throw for published+manual; override that here
+        // because incomplete published SEO still needs improvement.
+        $effectiveOverwrite = $this->overwritePublished
+            || ($existing?->status === 'published' && !$existing->isComplete());
+
         try {
-            $seoGen->generateForSku($this->sku, $this->overwritePublished);
+            $seoGen->generateForSku($this->sku, $effectiveOverwrite);
+            $this->updateBatch('success');
         } catch (\Throwable $e) {
             Log::error("GenerateProductSeoJob failed: {$this->sku}", ['error' => $e->getMessage()]);
+            $this->updateBatch('error');
             $this->fail($e);
         }
     }
@@ -35,5 +55,25 @@ class GenerateProductSeoJob implements ShouldQueue
     public function uniqueId(): string
     {
         return 'seo-generate-' . $this->sku;
+    }
+
+    private function updateBatch(string $result): void
+    {
+        if (!$this->batchId) {
+            return;
+        }
+        try {
+            $batch = SeoGenerationBatch::find($this->batchId);
+            if (!$batch) {
+                return;
+            }
+            match ($result) {
+                'success' => $batch->incrementSuccess(),
+                'skipped' => $batch->incrementSkipped(),
+                default   => $batch->incrementError(),
+            };
+        } catch (\Throwable) {
+            // Non-fatal: batch tracking failure must not stop generation
+        }
     }
 }

@@ -7,7 +7,9 @@ use App\Jobs\GenerateProductSeoJob;
 use App\Models\Product;
 use App\Models\ProductSeoOverride;
 use App\Models\SeoAiSetting;
+use App\Services\Seo\SeoGenerationService;
 use Filament\Actions\Action as TableAction;
+use Filament\Notifications\Notification;
 use Filament\Actions\BulkAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Placeholder;
@@ -558,6 +560,75 @@ class SeoProductResource extends Resource
                             ->title("Поставлено в очередь: {$count} товаров")
                             ->body('Результаты появятся в колонке "Статус" через несколько минут.')
                             ->success()
+                            ->send();
+                    }),
+
+                BulkAction::make('approve_seo')
+                    ->label('Согласовать выбранные')
+                    ->icon('heroicon-o-check-badge')
+                    ->color('info')
+                    ->requiresConfirmation()
+                    ->modalHeading('Согласовать SEO?')
+                    ->modalDescription('Статус выбранных черновиков изменится на «Согласовано». Опубликованные не затрагиваются.')
+                    ->action(function ($records) {
+                        $count = 0;
+                        foreach ($records as $record) {
+                            $override = $record->seoOverride;
+                            if ($override && in_array($override->status, ['draft', 'pending_approval'])) {
+                                $override->update([
+                                    'status'      => 'approved',
+                                    'approved_by' => auth()->user()?->email,
+                                    'approved_at' => now(),
+                                ]);
+                                $count++;
+                            }
+                        }
+                        Notification::make()
+                            ->title("Согласовано: {$count} товаров")
+                            ->success()
+                            ->send();
+                    }),
+
+                BulkAction::make('publish_seo')
+                    ->label('Опубликовать выбранные')
+                    ->icon('heroicon-o-globe-alt')
+                    ->color('success')
+                    ->requiresConfirmation()
+                    ->modalHeading('Опубликовать SEO?')
+                    ->modalDescription('Черновики и согласованные SEO будут опубликованы. Пустые записи пропускаются.')
+                    ->action(function ($records) {
+                        $seoGen = app(SeoGenerationService::class);
+                        $published = 0;
+                        $skipped   = 0;
+                        $errors    = [];
+                        foreach ($records as $record) {
+                            $override = $record->seoOverride;
+                            if (!$override || !$override->isPartial()) {
+                                $skipped++;
+                                continue;
+                            }
+                            if ($override->status === 'published') {
+                                $skipped++;
+                                continue;
+                            }
+                            try {
+                                $seoGen->publishSku($record->sku, auth()->user()?->email);
+                                $published++;
+                            } catch (\Throwable $e) {
+                                $errors[] = $record->sku . ': ' . $e->getMessage();
+                            }
+                        }
+                        $body = "Опубликовано: {$published}";
+                        if ($skipped) {
+                            $body .= " · Пропущено: {$skipped}";
+                        }
+                        if ($errors) {
+                            $body .= ' · Ошибки: ' . implode(', ', array_slice($errors, 0, 3));
+                        }
+                        Notification::make()
+                            ->title($errors ? 'Публикация завершена с ошибками' : 'Публикация выполнена')
+                            ->body($body)
+                            ->color($errors ? 'warning' : 'success')
                             ->send();
                     }),
 

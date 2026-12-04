@@ -131,6 +131,68 @@ class SeoGenerationService
     }
 
     /**
+     * Generate and persist SEO for a Kaspi category.
+     * Updates kaspi_category_overrides with draft SEO content.
+     *
+     * @throws \RuntimeException if category not found or generation fails
+     */
+    public function generateForCategory(string $categoryId): array
+    {
+        $this->checkCostLimits();
+
+        $category = DB::table('kaspi_categories as kc')
+            ->leftJoin('kaspi_category_overrides as kco', 'kco.category_id', '=', 'kc.id')
+            ->where('kc.id', $categoryId)
+            ->select('kc.id', 'kc.name', 'kc.path', 'kco.display_name')
+            ->first();
+
+        if (!$category) {
+            throw new \RuntimeException("Категория не найдена: {$categoryId}");
+        }
+
+        $productCount = DB::table('product_kaspi_categories')
+            ->where('category_id', $categoryId)
+            ->count();
+
+        $sampleProducts = DB::table('products as p')
+            ->join('product_kaspi_categories as pkc', 'pkc.sku', '=', 'p.sku')
+            ->where('pkc.category_id', $categoryId)
+            ->where('p.present', 1)
+            ->limit(5)
+            ->pluck('p.name')
+            ->toArray();
+
+        $categoryData = [
+            'id'              => $categoryId,
+            'name'            => $category->display_name ?: $category->name,
+            'path'            => $category->path,
+            'product_count'   => $productCount,
+            'sample_products' => $sampleProducts,
+        ];
+
+        $result = $this->ai->generateCategorySeo($categoryData);
+
+        DB::table('kaspi_category_overrides')->updateOrInsert(
+            ['category_id' => $categoryId],
+            [
+                'seo_title'        => $result['seo_title'],
+                'meta_description' => $result['meta_description'],
+                'h1'               => $result['h1'],
+                'seo_text'         => $result['editorial_description'],
+                'seo_ai_generated' => true,
+                'seo_status'       => 'draft',
+                'updated_at'       => now(),
+            ]
+        );
+
+        if (!empty($result['warnings'])) {
+            Log::info("SEO category generation warnings for category {$categoryId}", $result['warnings']);
+        }
+
+        return $result;
+    }
+
+    /**
      * Generate SEO for a batch of SKUs.
      * Returns ['success' => [...], 'failed' => [sku => error_message, ...]]
      */

@@ -21,6 +21,8 @@ class SeoAiSetting extends Model
         'monthly_limit_usd',
         'job_limit_usd',
         'batch_size',
+        'system_prompt_product',
+        'system_prompt_category',
         'connection_status',
         'connection_error',
         'last_verified_at',

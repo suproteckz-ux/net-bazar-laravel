@@ -9,6 +9,7 @@ use App\Services\Seo\OpenAiSeoProvider;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Select;
+use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
@@ -29,17 +30,19 @@ class SeoAiSettings extends Page
     protected Width|string|null $maxContentWidth = Width::Full;
 
     // Form state
-    public string  $provider            = 'mock';
-    public string  $apiKeyInput         = '';
-    public string  $model               = 'gpt-4o-mini';
-    public int     $maxTokens           = 1200;
-    public int     $timeoutSeconds      = 45;
-    public int     $retries             = 2;
-    public int     $concurrentRequests  = 3;
-    public float   $dailyLimitUsd       = 0;
-    public float   $monthlyLimitUsd     = 0;
-    public float   $jobLimitUsd         = 0;
-    public int     $batchSize           = 25;
+    public string  $provider              = 'mock';
+    public string  $apiKeyInput           = '';
+    public string  $model                 = 'gpt-4o-mini';
+    public int     $maxTokens             = 1200;
+    public int     $timeoutSeconds        = 45;
+    public int     $retries               = 2;
+    public int     $concurrentRequests    = 3;
+    public float   $dailyLimitUsd         = 0;
+    public float   $monthlyLimitUsd       = 0;
+    public float   $jobLimitUsd           = 0;
+    public int     $batchSize             = 25;
+    public string  $systemPromptProduct   = '';
+    public string  $systemPromptCategory  = '';
 
     public function getTitle(): string
     {
@@ -58,16 +61,18 @@ class SeoAiSettings extends Page
             return;
         }
         $s = SeoAiSetting::current();
-        $this->provider           = $s->provider;
-        $this->model              = $s->model;
-        $this->maxTokens          = $s->max_tokens;
-        $this->timeoutSeconds     = $s->timeout_seconds;
-        $this->retries            = $s->retries;
-        $this->concurrentRequests = $s->concurrent_requests;
-        $this->dailyLimitUsd      = (float) $s->daily_limit_usd;
-        $this->monthlyLimitUsd    = (float) $s->monthly_limit_usd;
-        $this->jobLimitUsd        = (float) $s->job_limit_usd;
-        $this->batchSize          = $s->batch_size;
+        $this->provider              = $s->provider;
+        $this->model                 = $s->model;
+        $this->maxTokens             = $s->max_tokens;
+        $this->timeoutSeconds        = $s->timeout_seconds;
+        $this->retries               = $s->retries;
+        $this->concurrentRequests    = $s->concurrent_requests;
+        $this->dailyLimitUsd         = (float) $s->daily_limit_usd;
+        $this->monthlyLimitUsd       = (float) $s->monthly_limit_usd;
+        $this->jobLimitUsd           = (float) $s->job_limit_usd;
+        $this->batchSize             = $s->batch_size;
+        $this->systemPromptProduct   = $s->system_prompt_product ?? '';
+        $this->systemPromptCategory  = $s->system_prompt_category ?? '';
     }
 
     private function getSetting(): ?SeoAiSetting
@@ -230,6 +235,26 @@ class SeoAiSettings extends Page
                             ->content(fn () => number_format($this->requestsMonth())),
                     ]),
                 ]),
+
+            Section::make('Системный промпт')
+                ->description('Инструкции для AI. Оставьте пустым — будет использоваться встроенный промпт. Версия промпта: ' . OpenAiSeoProvider::PROMPT_VERSION)
+                ->collapsed()
+                ->collapsible()
+                ->schema([
+                    Textarea::make('systemPromptProduct')
+                        ->label('Промпт для товаров')
+                        ->rows(12)
+                        ->placeholder('Оставьте пустым для использования встроенного промпта.')
+                        ->helperText('Переменные не поддерживаются — промпт используется как есть.')
+                        ->columnSpanFull(),
+
+                    Textarea::make('systemPromptCategory')
+                        ->label('Промпт для категорий')
+                        ->rows(8)
+                        ->placeholder('Оставьте пустым для использования встроенного промпта.')
+                        ->columnSpanFull(),
+                ])
+                ->columns(1),
         ]);
     }
 
@@ -269,16 +294,18 @@ class SeoAiSettings extends Page
             return;
         }
         $s = SeoAiSetting::current();
-        $s->provider            = $this->provider;
-        $s->model               = $this->model;
-        $s->max_tokens          = $this->maxTokens;
-        $s->timeout_seconds     = $this->timeoutSeconds;
-        $s->retries             = $this->retries;
-        $s->concurrent_requests = $this->concurrentRequests;
-        $s->daily_limit_usd     = $this->dailyLimitUsd;
-        $s->monthly_limit_usd   = $this->monthlyLimitUsd;
-        $s->job_limit_usd       = $this->jobLimitUsd;
-        $s->batch_size          = $this->batchSize;
+        $s->provider              = $this->provider;
+        $s->model                 = $this->model;
+        $s->max_tokens            = $this->maxTokens;
+        $s->timeout_seconds       = $this->timeoutSeconds;
+        $s->retries               = $this->retries;
+        $s->concurrent_requests   = $this->concurrentRequests;
+        $s->daily_limit_usd       = $this->dailyLimitUsd;
+        $s->monthly_limit_usd     = $this->monthlyLimitUsd;
+        $s->job_limit_usd         = $this->jobLimitUsd;
+        $s->batch_size            = $this->batchSize;
+        $s->system_prompt_product  = trim($this->systemPromptProduct) ?: null;
+        $s->system_prompt_category = trim($this->systemPromptCategory) ?: null;
 
         if (!empty($this->apiKeyInput)) {
             $s->api_key = $this->apiKeyInput;
