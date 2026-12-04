@@ -96,11 +96,16 @@ class SeoOverview extends Page
                 })
                 ->count();
 
+            $aiDrafts = DB::table('product_seo_overrides')
+                ->where('ai_generated', true)
+                ->where('status', 'draft')
+                ->count();
+
         } catch (\Throwable) {
             $totalActive = $withOverride = $withTitle = $withDescription = $withH1 = 0;
             $complete = $noSeo = $partial = $withEditorialDesc = 0;
             $kaspiCatTotal = $kaspiCatWithSeo = $manualCatTotal = $manualCatWithSeo = 0;
-            $sitemapProductCount = $noSlug = 0;
+            $sitemapProductCount = $noSlug = $aiDrafts = 0;
         }
 
         return [
@@ -110,6 +115,7 @@ class SeoOverview extends Page
                 'seo_complete'          => $complete,
                 'seo_partial'           => $partial,
                 'no_seo'                => $noSeo,
+                'ai_drafts'             => $aiDrafts,
                 'with_title'            => $withTitle,
                 'with_description'      => $withDescription,
                 'with_h1'               => $withH1,

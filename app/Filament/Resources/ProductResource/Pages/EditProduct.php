@@ -54,6 +54,13 @@ class EditProduct extends EditRecord
         }
     }
 
+    protected function getRedirectUrl(): string
+    {
+        // Stay on edit page after save — avoids Livewire navigate error when ViewProduct
+        // tries to reload infolist while relationship state is transitioning.
+        return $this->getResource()::getUrl('edit', ['record' => $this->getRecord()]);
+    }
+
     private function syncStockPp3(Product $product): void
     {
         // Re-fetch to get latest saved values

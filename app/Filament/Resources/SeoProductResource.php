@@ -12,6 +12,9 @@ use Filament\Forms\Components\TextInput;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
+use Filament\Actions\Action as TableAction;
+use Filament\Actions\BulkAction;
+use Filament\Actions\EditAction;
 use Filament\Tables;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
@@ -138,17 +141,17 @@ class SeoProductResource extends Resource
                     ->label('Статус')
                     ->placeholder('—')
                     ->badge()
-                    ->color(fn ($state) => match($state) {
-                        'published'        => 'success',
-                        'draft'            => 'gray',
-                        'pending_approval' => 'warning',
-                        default            => 'gray',
+                    ->color(fn ($state, $record) => match(true) {
+                        $state === 'published' && $record->seoOverride?->isPartial() => 'success',
+                        $state === 'pending_approval'                                 => 'warning',
+                        default                                                       => 'gray',
                     })
-                    ->formatStateUsing(fn ($state) => match($state) {
-                        'published'        => 'Опубл.',
-                        'draft'            => 'Черновик',
-                        'pending_approval' => 'На согл.',
-                        default            => '—',
+                    ->formatStateUsing(fn ($state, $record) => match(true) {
+                        $state === 'published' && $record->seoOverride?->isPartial() => 'Опубл.',
+                        $state === 'published'                                        => 'Пусто',
+                        $state === 'draft'            => 'Черновик',
+                        $state === 'pending_approval' => 'На согл.',
+                        default                       => '—',
                     }),
 
                 Tables\Columns\TextColumn::make('seoOverride.updated_at')
@@ -202,8 +205,8 @@ class SeoProductResource extends Resource
                     ]),
             ])
             ->actions([
-                Tables\Actions\EditAction::make()->label('SEO'),
-                Tables\Actions\Action::make('view_public')
+                EditAction::make()->label('SEO'),
+                TableAction::make('view_public')
                     ->label('Страница')
                     ->icon('heroicon-o-arrow-top-right-on-square')
                     ->url(fn ($record) => $record->url_slug
@@ -214,7 +217,7 @@ class SeoProductResource extends Resource
                     ->visible(fn ($record) => !empty($record->url_slug)),
             ])
             ->bulkActions([
-                Tables\Actions\BulkAction::make('reset_seo')
+                BulkAction::make('reset_seo')
                     ->label('Сбросить SEO (вернуть авто)')
                     ->icon('heroicon-o-arrow-path')
                     ->color('warning')
@@ -284,11 +287,11 @@ class SeoProductResource extends Resource
                         Select::make('status')
                             ->label('Статус')
                             ->options([
-                                'published'        => 'Опубликовано',
                                 'draft'            => 'Черновик',
+                                'published'        => 'Опубликовано',
                                 'pending_approval' => 'Ожидает согласования',
                             ])
-                            ->default('published')
+                            ->default('draft')
                             ->columnSpan(1),
                     ])
                     ->columns(2),

@@ -266,11 +266,11 @@ class ProductResource extends Resource
                         \Filament\Forms\Components\Select::make('status')
                             ->label('Статус SEO')
                             ->options([
-                                'published'        => 'Опубликовано',
                                 'draft'            => 'Черновик',
+                                'published'        => 'Опубликовано',
                                 'pending_approval' => 'Ожидает согласования',
                             ])
-                            ->default('published')
+                            ->default('draft')
                             ->columnSpan(1),
                     ])
                     ->columns(2)

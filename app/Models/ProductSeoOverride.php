@@ -41,7 +41,8 @@ class ProductSeoOverride extends Model
 
     public function revisions(): HasMany
     {
-        return $this->hasMany(SeoRevision::class, 'sku', 'sku');
+        // SeoRevision stores the product SKU in entity_id, not in a 'sku' column
+        return $this->hasMany(SeoRevision::class, 'entity_id', 'sku');
     }
 
     // Returns true when this override provides all three core SEO fields

@@ -2,22 +2,31 @@
     @php
         $stats = $this->getViewData()['stats'];
         $pct = fn($n, $t) => $t > 0 ? round($n / $t * 100) : 0;
+        // Static class map — dynamic "text-{{ $color }}-600" is not picked up by Tailwind JIT
+        $textColorMap = [
+            'success' => 'text-success-600 dark:text-success-400',
+            'warning'  => 'text-warning-600 dark:text-warning-400',
+            'danger'   => 'text-danger-600 dark:text-danger-400',
+            'gray'     => 'text-gray-600 dark:text-gray-400',
+            'info'     => 'text-info-600 dark:text-info-400',
+        ];
     @endphp
 
     {{-- ── Товары ───────────────────────────────────────────────────────────── --}}
     <section>
         <h2 class="text-lg font-semibold text-gray-900 dark:text-white mb-4">Товары</h2>
-        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
             @foreach ([
                 ['Активные товары',       $stats['total_active'],       'gray'],
                 ['SEO заполнено',          $stats['seo_complete'],       'success'],
                 ['SEO частично',           $stats['seo_partial'],        'warning'],
-                ['SEO отсутствует',        $stats['no_seo'],             'danger'],
+                ['Только авто-SEO',        $stats['no_seo'],             'danger'],
+                ['AI черновики',           $stats['ai_drafts'],          'info'],
                 ['Редакц. описание',       $stats['with_editorial_desc'],'info'],
             ] as [$label, $value, $color])
             <div class="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4 shadow-sm">
                 <p class="text-sm text-gray-500 dark:text-gray-400">{{ $label }}</p>
-                <p class="text-2xl font-bold text-{{ $color }}-600 dark:text-{{ $color }}-400 mt-1">{{ number_format($value) }}</p>
+                <p class="text-2xl font-bold {{ $textColorMap[$color] ?? 'text-gray-600 dark:text-gray-400' }} mt-1">{{ number_format($value) }}</p>
             </div>
             @endforeach
         </div>
@@ -58,7 +67,7 @@
             ] as [$label, $value, $color])
             <div class="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4 shadow-sm">
                 <p class="text-sm text-gray-500 dark:text-gray-400">{{ $label }}</p>
-                <p class="text-2xl font-bold text-{{ $color }}-600 dark:text-{{ $color }}-400 mt-1">{{ number_format($value) }}</p>
+                <p class="text-2xl font-bold {{ $textColorMap[$color] ?? 'text-gray-600 dark:text-gray-400' }} mt-1">{{ number_format($value) }}</p>
             </div>
             @endforeach
         </div>
