@@ -82,10 +82,10 @@ class AiUsageLog extends Model
             ->whereDate('created_at', today())
             ->sum('cost_usd');
 
-        // Include recent reservations (< 5 min old) so concurrent workers respect the budget limit
+        // Include recent reservations (< 10 min old) — covers maximum job execution window (timeout=300s)
         $reserved = (float) static::where('status', 'reserved')
             ->whereDate('created_at', today())
-            ->where('created_at', '>=', now()->subMinutes(5))
+            ->where('created_at', '>=', now()->subMinutes(10))
             ->sum('cost_usd');
 
         return $success + $reserved;
@@ -101,7 +101,7 @@ class AiUsageLog extends Model
         $reserved = (float) static::where('status', 'reserved')
             ->whereYear('created_at', now()->year)
             ->whereMonth('created_at', now()->month)
-            ->where('created_at', '>=', now()->subMinutes(5))
+            ->where('created_at', '>=', now()->subMinutes(10))
             ->sum('cost_usd');
 
         return $success + $reserved;

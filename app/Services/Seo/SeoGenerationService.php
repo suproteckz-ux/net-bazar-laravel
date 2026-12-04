@@ -5,6 +5,8 @@ namespace App\Services\Seo;
 use App\Models\AiUsageLog;
 use App\Models\ProductSeoOverride;
 use App\Models\SeoAiSetting;
+use App\Models\SeoGenerationBatch;
+use App\Models\SeoPageSetting;
 use App\Models\SeoRevision;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -21,6 +23,20 @@ class SeoGenerationService
      * @throws \RuntimeException if generation fails
      */
     public function generateForSku(string $sku, bool $overwritePublished = false): ProductSeoOverride
+    {
+        // Prevent concurrent generation for the same SKU (e.g., manual + queued job racing)
+        $skuLock = Cache::lock('seo-sku-' . $sku, 60);
+        if (!$skuLock->get()) {
+            throw new \RuntimeException("Генерация SEO для {$sku} уже выполняется. Повторите позже.");
+        }
+        try {
+            return $this->doGenerateForSku($sku, $overwritePublished);
+        } finally {
+            $skuLock->release();
+        }
+    }
+
+    private function doGenerateForSku(string $sku, bool $overwritePublished): ProductSeoOverride
     {
         // Check cost limits before generating
         $this->checkCostLimits();
@@ -95,6 +111,10 @@ class SeoGenerationService
 
         $result = $this->ai->generateProductSeo($productData);
 
+        $warnings         = (array) ($result['warnings'] ?? []);
+        $missingInfo      = (array) ($result['missing_information'] ?? []);
+        $hasBlocking      = $this->classifyBlockingWarning($warnings);
+
         $override = ProductSeoOverride::updateOrCreate(
             ['sku' => $sku],
             [
@@ -106,6 +126,9 @@ class SeoGenerationService
                 'ai_generated'                => true,
                 'ai_model'                    => $this->resolvedModel(),
                 'generated_at'                => now(),
+                'ai_warnings'                 => !empty($warnings) ? $warnings : null,
+                'ai_missing_info'             => !empty($missingInfo) ? $missingInfo : null,
+                'has_blocking_warnings'       => $hasBlocking,
             ]
         );
 
@@ -123,11 +146,31 @@ class SeoGenerationService
             );
         }
 
-        if (!empty($result['warnings'])) {
-            Log::info("SEO generation warnings for {$sku}", $result['warnings']);
+        if ($hasBlocking) {
+            Log::warning("SEO generation: blocking warnings for {$sku}", $warnings);
+        } elseif (!empty($warnings)) {
+            Log::info("SEO generation warnings for {$sku}", $warnings);
         }
 
         return $override->fresh();
+    }
+
+    // Phrases that indicate a factual contradiction — block mass publish until manually reviewed
+    private function classifyBlockingWarning(array $warnings): bool
+    {
+        $patterns = [
+            'противоречие', 'противоречит', 'не совпадает', 'несоответствие',
+            'конфликт', 'ошибка в данных', 'неверные данные',
+        ];
+        foreach ($warnings as $warning) {
+            $lower = mb_strtolower((string) $warning);
+            foreach ($patterns as $pattern) {
+                if (str_contains($lower, $pattern)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -187,6 +230,57 @@ class SeoGenerationService
 
         if (!empty($result['warnings'])) {
             Log::info("SEO category generation warnings for category {$categoryId}", $result['warnings']);
+        }
+
+        return $result;
+    }
+
+    /**
+     * Generate and persist SEO for a static page (home, catalog, about, contacts, delivery).
+     * Updates seo_page_settings directly — no draft/publish workflow for pages.
+     *
+     * @throws \RuntimeException if page not found or generation fails
+     */
+    public function generateForPage(string $pageKey): array
+    {
+        $this->checkCostLimits();
+
+        $page = SeoPageSetting::find($pageKey);
+        if (!$page) {
+            throw new \RuntimeException("Страница не найдена: {$pageKey}");
+        }
+
+        $pageNames = [
+            'home'     => 'Главная страница интернет-магазина NetBazar',
+            'catalog'  => 'Каталог товаров NetBazar',
+            'about'    => 'О компании NetBazar (Алматы, Казахстан)',
+            'contacts' => 'Контакты NetBazar (Алматы, Казахстан)',
+            'delivery' => 'Доставка и оплата NetBazar',
+        ];
+
+        $productCount = in_array($pageKey, ['home', 'catalog'])
+            ? DB::table('products')->where('present', 1)->count()
+            : null;
+
+        $pageData = [
+            'id'              => 'page-' . $pageKey,
+            'name'            => $pageNames[$pageKey] ?? $pageKey,
+            'path'            => $pageNames[$pageKey] ?? $pageKey,
+            'product_count'   => $productCount,
+            'sample_products' => [],
+        ];
+
+        $result = $this->ai->generateCategorySeo($pageData);
+
+        $page->update([
+            'seo_title'        => $result['seo_title'],
+            'meta_description' => $result['meta_description'],
+            'h1'               => $result['h1'],
+            'intro_text'       => $result['editorial_description'] ?? null,
+        ]);
+
+        if (!empty($result['warnings'])) {
+            Log::info("SEO page generation warnings for page {$pageKey}", $result['warnings']);
         }
 
         return $result;

@@ -5,6 +5,7 @@ namespace App\Services\Seo;
 use App\Models\AiUsageLog;
 use App\Models\SeoAiSetting;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -12,12 +13,14 @@ use Illuminate\Support\Facades\Log;
 // Ref: https://platform.openai.com/docs/guides/structured-outputs
 class OpenAiSeoProvider implements SeoAiProvider
 {
-    private string $apiKey;
-    private string $model;
-    private int    $maxTokens;
-    private float  $temperature;
-    private int    $timeout;
-    private int    $retries;
+    private string  $apiKey;
+    private string  $model;
+    private int     $maxTokens;
+    private float   $temperature;
+    private int     $timeout;
+    private int     $retries;
+    private float   $dailyLimit   = 0.0;
+    private float   $monthlyLimit = 0.0;
     private ?string $customProductPrompt   = null;
     private ?string $customCategoryPrompt  = null;
 
@@ -55,6 +58,8 @@ class OpenAiSeoProvider implements SeoAiProvider
             $this->maxTokens            = $s->max_tokens;
             $this->timeout              = $s->timeout_seconds;
             $this->retries              = $s->retries;
+            $this->dailyLimit           = (float) ($s->daily_limit_usd ?? 0);
+            $this->monthlyLimit         = (float) ($s->monthly_limit_usd ?? 0);
             $this->customProductPrompt  = $s->system_prompt_product ?: null;
             $this->customCategoryPrompt = $s->system_prompt_category ?: null;
         } catch (\Throwable) {
@@ -91,13 +96,14 @@ class OpenAiSeoProvider implements SeoAiProvider
             throw new \RuntimeException('OpenAI API Key не задан. Введите ключ в «Настройки AI».');
         }
 
-        // Pre-flight budget reservation: insert a 'reserved' row before the API call.
-        // This prevents concurrent workers from both passing the budget check and double-spending.
-        $reservationId = $this->createReservation($entityType, $entityId);
+        // Atomic budget check + reservation under a single cache lock — prevents double-spend
+        // between concurrent queue workers that both pass the check at the same millisecond.
+        $reservationId = $this->checkAndReserve($entityType, $entityId, $systemMsg, $prompt);
 
-        $attempt   = 0;
-        $lastError = null;
-        $startTime = microtime(true);
+        $attempt          = 0;
+        $lastError        = null;
+        $leaveReservation = false; // set true on connection errors — reservation expires naturally
+        $startTime        = microtime(true);
 
         while ($attempt <= $this->retries) {
             try {
@@ -148,7 +154,6 @@ class OpenAiSeoProvider implements SeoAiProvider
                     throw new \RuntimeException('AI вернул не-JSON ответ: ' . mb_substr($content, 0, 200));
                 }
 
-                // Update reservation to actual cost (replaces legacy AiUsageLog::record() call)
                 $this->resolveReservation($reservationId, $inputTokens, $outputTokens, 'success', null, $durationMs);
 
                 return $this->normalise($parsed, $data);
@@ -161,7 +166,7 @@ class OpenAiSeoProvider implements SeoAiProvider
                     $apiMsg    = $e->response?->json('error.message', 'Invalid request');
                     $lastError = new \RuntimeException('OpenAI отклонил запрос (HTTP 400): ' . $apiMsg);
                     Log::error('SEO AI: bad request (HTTP 400)', ['entity_id' => $entityId, 'api_msg' => $apiMsg]);
-                    break; // no retry for schema errors
+                    break;
                 }
 
                 if ($status === 429 && $attempt < $this->retries) {
@@ -178,7 +183,10 @@ class OpenAiSeoProvider implements SeoAiProvider
                 break;
 
             } catch (\Illuminate\Http\Client\ConnectionException $e) {
-                $lastError = new \RuntimeException('Таймаут или недоступность api.openai.com: ' . $e->getMessage());
+                // On connection timeout the API may have received and processed the request.
+                // Leave the reservation as 'reserved' — it expires naturally after 10 min.
+                $lastError        = new \RuntimeException('Таймаут или недоступность api.openai.com: ' . $e->getMessage());
+                $leaveReservation = true;
                 break;
 
             } catch (\Throwable $e) {
@@ -188,7 +196,9 @@ class OpenAiSeoProvider implements SeoAiProvider
         }
 
         $errMsg = $lastError?->getMessage();
-        $this->resolveReservation($reservationId, 0, 0, 'error', $errMsg);
+        if (!$leaveReservation) {
+            $this->resolveReservation($reservationId, 0, 0, 'error', $errMsg);
+        }
 
         Log::error('SEO AI: generation failed', ['entity_id' => $entityId, 'error' => $errMsg]);
         throw new \RuntimeException('SEO AI генерация не удалась: ' . $errMsg);
@@ -198,11 +208,36 @@ class OpenAiSeoProvider implements SeoAiProvider
     // Budget reservation helpers
     // ─────────────────────────────────────────────────────────────────
 
-    private function createReservation(string $entityType, ?string $entityId): ?int
+    /**
+     * Atomically check budget limits and create a reservation under a single cache lock.
+     * Worst-case cost = (retries+1) attempts × (input + output) tokens.
+     */
+    private function checkAndReserve(string $entityType, ?string $entityId, string $systemMsg, string $prompt): ?int
     {
+        $estimatedInput = $this->estimateInputTokens($systemMsg, $prompt);
+        // Reserve for worst case: all retry attempts consume full tokens
+        $estimatedCost  = AiUsageLog::estimateCost($this->model, $estimatedInput, $this->maxTokens)
+                        * ($this->retries + 1);
+
+        $lock     = Cache::lock('seo-budget-check', 10);
+        $acquired = $lock->get();
         try {
-            // Conservative estimate: average prompt ~600 tokens + full max output
-            $estimatedCost = AiUsageLog::estimateCost($this->model, 600, $this->maxTokens);
+            if ($this->dailyLimit > 0) {
+                $today = AiUsageLog::todayCostUsd();
+                if ($today + $estimatedCost > $this->dailyLimit) {
+                    throw new \RuntimeException(
+                        "Дневной лимит расходов \${$this->dailyLimit} достигнут (потрачено \$" . number_format($today, 4) . ').'
+                    );
+                }
+            }
+            if ($this->monthlyLimit > 0) {
+                $month = AiUsageLog::monthCostUsd();
+                if ($month + $estimatedCost > $this->monthlyLimit) {
+                    throw new \RuntimeException(
+                        "Месячный лимит расходов \${$this->monthlyLimit} достигнут."
+                    );
+                }
+            }
             $log = AiUsageLog::create([
                 'entity_type'    => $entityType,
                 'entity_id'      => $entityId,
@@ -215,9 +250,21 @@ class OpenAiSeoProvider implements SeoAiProvider
                 'prompt_version' => self::PROMPT_VERSION,
             ]);
             return $log->id;
+        } catch (\RuntimeException $e) {
+            throw $e;
         } catch (\Throwable) {
-            return null;
+            return null; // non-fatal — generation continues without reservation tracking
+        } finally {
+            if ($acquired) {
+                $lock->release();
+            }
         }
+    }
+
+    // Cyrillic text: ~3-4 chars per token; use 3.5 for a conservative estimate
+    private function estimateInputTokens(string $systemMsg, string $prompt): int
+    {
+        return (int) ceil((mb_strlen($systemMsg) + mb_strlen($prompt)) / 3.5);
     }
 
     private function resolveReservation(?int $reservationId, int $input, int $output, string $status, ?string $error, int $durationMs = 0): void

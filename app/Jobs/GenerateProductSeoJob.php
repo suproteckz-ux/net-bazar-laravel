@@ -17,7 +17,8 @@ class GenerateProductSeoJob implements ShouldQueue
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     public int $tries   = 2;
-    public int $timeout = 60;
+    // 300s = 3× 90s API timeout + 30s buffer; queue worker must run with --timeout >= 360
+    public int $timeout = 300;
 
     public function __construct(
         public readonly string $sku,
@@ -27,6 +28,15 @@ class GenerateProductSeoJob implements ShouldQueue
 
     public function handle(SeoGenerationService $seoGen): void
     {
+        // Check for batch cancellation before doing any work
+        if ($this->batchId) {
+            $batchStatus = SeoGenerationBatch::where('id', $this->batchId)->value('status');
+            if ($batchStatus === 'cancelled') {
+                $this->updateBatch('skipped');
+                return;
+            }
+        }
+
         $existing = ProductSeoOverride::find($this->sku);
 
         // Skip products with COMPLETE published SEO when not forced

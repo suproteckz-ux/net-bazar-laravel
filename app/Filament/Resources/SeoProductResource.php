@@ -529,6 +529,24 @@ class SeoProductResource extends Resource
                         'feed'   => 'Из фида',
                         'manual' => 'Ручные',
                     ]),
+
+                SelectFilter::make('warnings')
+                    ->label('Предупреждения')
+                    ->options([
+                        'blocking' => 'Блокирующие (нельзя публиковать)',
+                        'any'      => 'Любые предупреждения',
+                        'none'     => 'Без предупреждений',
+                    ])
+                    ->query(function (Builder $query, array $data) {
+                        return match($data['value'] ?? null) {
+                            'blocking' => $query->whereHas('seoOverride', fn ($q) => $q->where('has_blocking_warnings', true)),
+                            'any'      => $query->whereHas('seoOverride', fn ($q) => $q->whereNotNull('ai_warnings')),
+                            'none'     => $query->whereHas('seoOverride', fn ($q) => $q->where(fn ($x) =>
+                                $x->whereNull('has_blocking_warnings')->orWhere('has_blocking_warnings', false)
+                            )),
+                            default    => $query,
+                        };
+                    }),
             ])
             ->actions([
                 EditAction::make()->label('SEO'),
@@ -597,9 +615,10 @@ class SeoProductResource extends Resource
                     ->modalHeading('Опубликовать SEO?')
                     ->modalDescription('Черновики и согласованные SEO будут опубликованы. Пустые записи пропускаются.')
                     ->action(function ($records) {
-                        $seoGen = app(SeoGenerationService::class);
+                        $seoGen   = app(SeoGenerationService::class);
                         $published = 0;
                         $skipped   = 0;
+                        $blocked   = 0;
                         $errors    = [];
                         foreach ($records as $record) {
                             $override = $record->seoOverride;
@@ -611,6 +630,11 @@ class SeoProductResource extends Resource
                                 $skipped++;
                                 continue;
                             }
+                            // Block publication when AI detected a factual contradiction
+                            if ($override->has_blocking_warnings) {
+                                $blocked++;
+                                continue;
+                            }
                             try {
                                 $seoGen->publishSku($record->sku, auth()->user()?->email);
                                 $published++;
@@ -619,6 +643,9 @@ class SeoProductResource extends Resource
                             }
                         }
                         $body = "Опубликовано: {$published}";
+                        if ($blocked) {
+                            $body .= " · Заблокировано (противоречия): {$blocked}";
+                        }
                         if ($skipped) {
                             $body .= " · Пропущено: {$skipped}";
                         }
@@ -626,9 +653,9 @@ class SeoProductResource extends Resource
                             $body .= ' · Ошибки: ' . implode(', ', array_slice($errors, 0, 3));
                         }
                         Notification::make()
-                            ->title($errors ? 'Публикация завершена с ошибками' : 'Публикация выполнена')
+                            ->title($errors ? 'Публикация завершена с ошибками' : ($blocked ? 'Публикация: часть товаров заблокирована' : 'Публикация выполнена'))
                             ->body($body)
-                            ->color($errors ? 'warning' : 'success')
+                            ->color($errors ? 'warning' : ($blocked ? 'warning' : 'success'))
                             ->send();
                     }),
 

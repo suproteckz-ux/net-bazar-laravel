@@ -4,6 +4,9 @@ namespace App\Filament\Resources\CategoryResource\Pages;
 
 use App\Filament\Resources\CategoryResource;
 use App\Models\KaspiCategoryOverride;
+use App\Services\Seo\SeoGenerationService;
+use Filament\Actions\Action;
+use Filament\Notifications\Notification;
 use Filament\Resources\Pages\EditRecord;
 
 class EditCategory extends EditRecord
@@ -58,6 +61,32 @@ class EditCategory extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [];
+        return [
+            Action::make('generate_seo')
+                ->label('Сгенерировать SEO')
+                ->icon('heroicon-o-sparkles')
+                ->color('primary')
+                ->requiresConfirmation()
+                ->modalHeading('Сгенерировать SEO для категории?')
+                ->modalDescription('AI создаст черновик SEO: заголовок, описание, H1 и текст для страницы категории. Результат появится в полях ниже — проверьте и сохраните.')
+                ->action(function () {
+                    try {
+                        $service = app(SeoGenerationService::class);
+                        $service->generateForCategory($this->record->id);
+                        $this->fillForm();
+                        Notification::make()
+                            ->title('SEO сгенерировано')
+                            ->body('Черновик сохранён. Проверьте поля ниже и нажмите «Сохранить».')
+                            ->success()
+                            ->send();
+                    } catch (\Throwable $e) {
+                        Notification::make()
+                            ->title('Ошибка генерации SEO')
+                            ->body($e->getMessage())
+                            ->danger()
+                            ->send();
+                    }
+                }),
+        ];
     }
 }

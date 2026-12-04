@@ -21,6 +21,8 @@ class KaspiCategoryOverride extends Model
         'h1',
         'seo_text',
         'custom_image',
+        'seo_ai_generated',
+        'seo_status',
     ];
 
     public function category(): BelongsTo

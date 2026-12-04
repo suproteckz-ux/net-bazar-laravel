@@ -7,6 +7,7 @@ use App\Models\AiUsageLog;
 use App\Models\ProductSeoOverride;
 use App\Models\SeoGenerationBatch;
 use App\Services\Seo\MockSeoAiProvider;
+use App\Services\Seo\SeoAiProvider;
 use App\Services\Seo\SeoGenerationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -235,21 +236,21 @@ class MassGenerationTest extends TestCase
 
     public function test_stale_reserved_cost_excluded_from_today_cost(): void
     {
-        // Insert only a stale (> 5 min old) reservation — must NOT count toward budget
+        // Insert only a stale (> 10 min old) reservation — must NOT count toward budget
         DB::table('ai_usage_logs')->insert([
-            'entity_type'  => 'product',
-            'entity_id'    => 'RESERVE_OLD',
-            'provider'     => 'openai',
-            'model'        => 'gpt-4o-mini',
-            'input_tokens' => 0,
+            'entity_type'   => 'product',
+            'entity_id'     => 'RESERVE_OLD',
+            'provider'      => 'openai',
+            'model'         => 'gpt-4o-mini',
+            'input_tokens'  => 0,
             'output_tokens' => 0,
-            'cost_usd'     => 50.0,
-            'status'       => 'reserved',
-            'created_at'   => now()->subMinutes(10),
+            'cost_usd'      => 50.0,
+            'status'        => 'reserved',
+            'created_at'    => now()->subMinutes(15),
         ]);
 
         $cost = AiUsageLog::todayCostUsd();
-        $this->assertEquals(0.0, $cost, 'Stale (>5 min) reservations must not count toward budget limit');
+        $this->assertEquals(0.0, $cost, 'Stale (>10 min) reservations must not count toward budget limit');
     }
 
     public function test_success_cost_always_counted(): void
@@ -358,5 +359,128 @@ class MassGenerationTest extends TestCase
 
         $result = $this->seoService()->publishSku('PUBFULL01');
         $this->assertEquals('published', $result->status);
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // NB-SEO-05.1 regression tests
+    // ─────────────────────────────────────────────────────────────────
+
+    public function test_job_timeout_is_300_seconds(): void
+    {
+        $job = new GenerateProductSeoJob('TIMEOUT01', false, null);
+        $this->assertEquals(300, $job->timeout);
+    }
+
+    public function test_job_skips_generation_for_cancelled_batch(): void
+    {
+        $this->seedProduct('CANCEL01');
+
+        $batch = SeoGenerationBatch::create([
+            'type'        => 'product',
+            'status'      => 'cancelled',
+            'total_items' => 1,
+        ]);
+
+        $job = new GenerateProductSeoJob('CANCEL01', false, $batch->id);
+        $job->handle($this->seoService());
+
+        $this->assertEquals(1, $batch->fresh()->skipped_count);
+        $this->assertNull(ProductSeoOverride::find('CANCEL01'), 'Cancelled batch must not create SEO override');
+    }
+
+    public function test_blocking_warnings_saved_to_override(): void
+    {
+        $this->seedProduct('BLOCK01');
+
+        $provider = new class implements SeoAiProvider {
+            public function generateProductSeo(array $productData): array
+            {
+                return [
+                    'seo_title'             => 'Test product title',
+                    'meta_description'      => 'Test meta description long enough for validation',
+                    'h1'                    => 'Test H1',
+                    'editorial_description' => 'Test editorial description',
+                    'primary_keyword'       => 'test keyword',
+                    'secondary_keywords'    => [],
+                    'search_intent'         => 'commercial',
+                    'warnings'              => ['Противоречие: в названии 60×80 см, а в описании 80×60 см'],
+                    'missing_information'   => [],
+                ];
+            }
+            public function generateCategorySeo(array $categoryData): array { return []; }
+        };
+
+        (new SeoGenerationService($provider))->generateForSku('BLOCK01');
+
+        $override = ProductSeoOverride::find('BLOCK01');
+        $this->assertTrue((bool) $override->has_blocking_warnings);
+        $this->assertNotEmpty($override->ai_warnings);
+    }
+
+    public function test_non_blocking_warnings_do_not_set_blocking_flag(): void
+    {
+        $this->seedProduct('NONBLOCK01');
+
+        $provider = new class implements SeoAiProvider {
+            public function generateProductSeo(array $productData): array
+            {
+                return [
+                    'seo_title'             => 'Test title',
+                    'meta_description'      => 'Test meta description long enough',
+                    'h1'                    => 'Test H1',
+                    'editorial_description' => 'Test description',
+                    'primary_keyword'       => 'test',
+                    'secondary_keywords'    => [],
+                    'search_intent'         => 'commercial',
+                    'warnings'              => ['Мало данных о характеристиках товара'],
+                    'missing_information'   => ['Технические характеристики'],
+                ];
+            }
+            public function generateCategorySeo(array $categoryData): array { return []; }
+        };
+
+        (new SeoGenerationService($provider))->generateForSku('NONBLOCK01');
+
+        $override = ProductSeoOverride::find('NONBLOCK01');
+        $this->assertFalse((bool) $override->has_blocking_warnings);
+    }
+
+    public function test_generate_for_page_updates_seo_page_settings(): void
+    {
+        DB::table('seo_page_settings')->updateOrInsert(
+            ['page_key' => 'home'],
+            ['seo_title' => 'Old title', 'meta_description' => null, 'h1' => null,
+             'intro_text' => null, 'created_at' => now(), 'updated_at' => now()]
+        );
+
+        $this->seoService()->generateForPage('home');
+
+        $page = DB::table('seo_page_settings')->where('page_key', 'home')->first();
+        $this->assertNotEmpty($page->seo_title);
+        $this->assertNotSame('Old title', $page->seo_title);
+    }
+
+    public function test_generate_for_page_throws_for_unknown_key(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->seoService()->generateForPage('nonexistent-page');
+    }
+
+    public function test_reserved_within_10_minutes_counted(): void
+    {
+        DB::table('ai_usage_logs')->insert([
+            'entity_type'   => 'product',
+            'entity_id'     => 'RES10MIN',
+            'provider'      => 'openai',
+            'model'         => 'gpt-4o-mini',
+            'input_tokens'  => 0,
+            'output_tokens' => 0,
+            'cost_usd'      => 0.005,
+            'status'        => 'reserved',
+            'created_at'    => now()->subMinutes(9),
+        ]);
+
+        $cost = AiUsageLog::todayCostUsd();
+        $this->assertGreaterThan(0.0, $cost, 'Reservation < 10 min old must count toward budget');
     }
 }

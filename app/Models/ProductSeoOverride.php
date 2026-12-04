@@ -27,12 +27,18 @@ class ProductSeoOverride extends Model
         'generated_at',
         'approved_by',
         'approved_at',
+        'ai_warnings',
+        'ai_missing_info',
+        'has_blocking_warnings',
     ];
 
     protected $casts = [
-        'ai_generated' => 'boolean',
-        'generated_at' => 'datetime',
-        'approved_at'  => 'datetime',
+        'ai_generated'          => 'boolean',
+        'has_blocking_warnings' => 'boolean',
+        'ai_warnings'           => 'array',
+        'ai_missing_info'       => 'array',
+        'generated_at'          => 'datetime',
+        'approved_at'           => 'datetime',
     ];
 
     public function product(): BelongsTo
