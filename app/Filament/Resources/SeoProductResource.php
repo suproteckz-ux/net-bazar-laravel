@@ -6,6 +6,7 @@ use App\Filament\Resources\SeoProductResource\Pages;
 use App\Jobs\GenerateProductSeoJob;
 use App\Models\Product;
 use App\Models\ProductSeoOverride;
+use App\Models\SeoAiSetting;
 use Filament\Actions\Action as TableAction;
 use Filament\Actions\BulkAction;
 use Filament\Actions\EditAction;
@@ -22,6 +23,7 @@ use Filament\Tables;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\HtmlString;
 
 class SeoProductResource extends Resource
@@ -189,7 +191,78 @@ class SeoProductResource extends Resource
                 ->collapsible()
                 ->collapsed(false),
 
-            // Block 5: Revision history (collapsed)
+            // Block 5: AI context diagnostics (collapsed — read-only)
+            Section::make('Данные для AI')
+                ->description('Контекст, который передаётся AI при генерации SEO. Только для чтения.')
+                ->schema([
+                    Placeholder::make('ai_context_info')
+                        ->label('')
+                        ->content(function ($record) {
+                            $sku = $record?->sku;
+                            if (!$sku) {
+                                return new HtmlString('<p class="text-sm text-gray-400">Нет данных.</p>');
+                            }
+
+                            $kaspiCat = DB::table('product_kaspi_categories as pkc')
+                                ->join('kaspi_categories as kc', 'kc.id', '=', 'pkc.category_id')
+                                ->where('pkc.sku', $sku)
+                                ->orderByRaw('LENGTH(kc.path) DESC')
+                                ->select('kc.id', 'kc.name', 'kc.path')
+                                ->first();
+
+                            $displayName = null;
+                            if ($kaspiCat?->id) {
+                                $displayName = DB::table('kaspi_category_overrides')
+                                    ->where('category_id', $kaspiCat->id)
+                                    ->value('display_name');
+                            }
+
+                            $manualCats = DB::table('product_manual_categories as pmc')
+                                ->join('manual_categories as mc', 'mc.id', '=', 'pmc.manual_category_id')
+                                ->where('pmc.sku', $sku)
+                                ->where('mc.is_active', true)
+                                ->orderBy('pmc.sort_order')
+                                ->pluck('mc.name')
+                                ->toArray();
+
+                            $kaspiRow = DB::table('kaspi_content')->where('sku', $sku)->first(['description', 'attributes_json']);
+                            $attrCount = 0;
+                            if (!empty($kaspiRow?->attributes_json)) {
+                                $decoded   = json_decode($kaspiRow->attributes_json, true);
+                                $attrCount = is_array($decoded) ? count($decoded) : 0;
+                            }
+                            $hasDesc = !empty($kaspiRow?->description);
+                            $brand   = ($record->brand && $record->brand !== 'No brand') ? $record->brand : null;
+
+                            try {
+                                $aiModel = SeoAiSetting::current()->model;
+                            } catch (\Throwable) {
+                                $aiModel = 'mock';
+                            }
+
+                            $rows = [
+                                ['Категория Kaspi',    $displayName ?: ($kaspiCat?->name ?? '—')],
+                                ['Иерархия',          $kaspiCat?->path ? mb_substr($kaspiCat->path, 0, 70) : '—'],
+                                ['Категории сайта',   $manualCats ? implode(', ', $manualCats) : '—'],
+                                ['Характеристики',    $attrCount > 0 ? "✓ $attrCount шт." : '—'],
+                                ['Описание Kaspi',    $hasDesc ? '✓ Есть' : '—'],
+                                ['Бренд',             $brand ?? '— (No brand — штатное значение)'],
+                                ['Модель AI',         $aiModel],
+                            ];
+
+                            $html = '<dl class="grid grid-cols-2 gap-x-6 gap-y-1 text-sm max-w-xl">';
+                            foreach ($rows as [$label, $value]) {
+                                $html .= '<dt class="text-gray-500">' . e($label) . '</dt>'
+                                       . '<dd class="font-medium">' . e($value) . '</dd>';
+                            }
+                            return new HtmlString($html . '</dl>');
+                        })
+                        ->columnSpanFull(),
+                ])
+                ->collapsed()
+                ->collapsible(),
+
+            // Block 6: Revision history (collapsed)
             Section::make('История изменений')
                 ->schema([
                     Placeholder::make('revision_history')

@@ -45,13 +45,30 @@ class SeoGenerationService
             throw new \RuntimeException("SKU {$sku} имеет опубликованное SEO; передайте overwritePublished=true для перегенерации.");
         }
 
-        // Build category context
+        // Build category context — deepest kaspi category by path length
         $categoryRow = DB::table('product_kaspi_categories as pkc')
             ->join('kaspi_categories as kc', 'kc.id', '=', 'pkc.category_id')
             ->where('pkc.sku', $sku)
             ->orderByRaw('LENGTH(kc.path) DESC')
-            ->select('kc.name', 'kc.path')
+            ->select('kc.id', 'kc.name', 'kc.path')
             ->first();
+
+        // Prefer human-readable display name from category overrides if set
+        $categoryDisplayName = null;
+        if ($categoryRow?->id) {
+            $categoryDisplayName = DB::table('kaspi_category_overrides')
+                ->where('category_id', $categoryRow->id)
+                ->value('display_name');
+        }
+
+        // Manual categories assigned to this product (site-side categorisation)
+        $manualCategoryNames = DB::table('product_manual_categories as pmc')
+            ->join('manual_categories as mc', 'mc.id', '=', 'pmc.manual_category_id')
+            ->where('pmc.sku', $sku)
+            ->where('mc.is_active', true)
+            ->orderBy('pmc.sort_order')
+            ->pluck('mc.name')
+            ->toArray();
 
         // Build existing published SEO for context
         $existingSeo = null;
@@ -67,8 +84,9 @@ class SeoGenerationService
             'name'                 => $product->name,
             'sku'                  => $product->sku,
             'brand'                => $product->brand,
-            'category'             => $categoryRow?->name ?? '',
+            'category'             => $categoryDisplayName ?: ($categoryRow?->name ?? ''),
             'category_path'        => $categoryRow?->path ?? '',
+            'manual_categories'    => $manualCategoryNames,
             'description'          => $product->kaspi_description,
             'editorial_description' => $product->editorial_description,
             'existing_seo'         => $existingSeo,

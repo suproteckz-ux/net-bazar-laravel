@@ -39,6 +39,7 @@ class MockSeoAiProvider implements SeoAiProvider
             ])),
             'search_intent'         => 'commercial',
             'warnings'              => ['Mock-провайдер: контент не предназначен для публикации.'],
+            'missing_information'   => [],
         ];
     }
 }

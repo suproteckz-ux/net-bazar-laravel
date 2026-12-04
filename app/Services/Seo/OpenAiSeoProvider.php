@@ -21,12 +21,18 @@ class OpenAiSeoProvider implements SeoAiProvider
 
     public const PROMPT_VERSION = '2.1';
 
-    // JSON Schema for structured output — guarantees response shape
+    // JSON Schema for Structured Outputs (strict=true).
+    // Rules: ALL properties must be in required; additionalProperties=false on every object;
+    // nullable fields use anyOf:[{type:null},{...}].
+    // Ref: https://platform.openai.com/docs/guides/structured-outputs
     private const RESPONSE_SCHEMA = [
         'type'                 => 'object',
         'additionalProperties' => false,
-        'required'             => ['seo_title', 'meta_description', 'h1', 'editorial_description',
-                                   'primary_keyword', 'secondary_keywords', 'search_intent', 'warnings'],
+        'required'             => [
+            'seo_title', 'meta_description', 'h1', 'editorial_description',
+            'primary_keyword', 'secondary_keywords', 'search_intent',
+            'warnings', 'missing_information',
+        ],
         'properties'           => [
             'seo_title'             => ['type' => 'string'],
             'meta_description'      => ['type' => 'string'],
@@ -100,6 +106,19 @@ class OpenAiSeoProvider implements SeoAiProvider
                 $outputTokens = (int) ($usage['completion_tokens'] ?? 0);
                 $durationMs   = (int) ((microtime(true) - $startTime) * 1000);
 
+                $finishReason = $response->json('choices.0.finish_reason', 'stop');
+
+                // Refusal: model declined to generate
+                if ($finishReason === 'refusal') {
+                    $refusalMsg = $response->json('choices.0.message.refusal', '');
+                    throw new \RuntimeException('AI отказался от генерации: ' . mb_substr($refusalMsg, 0, 200));
+                }
+
+                // length: output was truncated — JSON will likely be malformed
+                if ($finishReason === 'length') {
+                    throw new \RuntimeException('AI ответ обрезан (finish_reason=length). Уменьшите max_tokens или сократите промпт.');
+                }
+
                 $content = $response->json('choices.0.message.content', '{}');
                 $parsed  = json_decode($content, true);
 
@@ -132,6 +151,18 @@ class OpenAiSeoProvider implements SeoAiProvider
                 $lastError = $e;
                 $status    = $e->response?->status() ?? 0;
 
+                // HTTP 400: bad request — schema or parameter error, retrying won't help
+                if ($status === 400) {
+                    $apiMsg = $e->response?->json('error.message', 'Invalid request');
+                    Log::error('SEO AI: bad request (HTTP 400)', [
+                        'sku'     => $productData['sku'] ?? '',
+                        'api_msg' => $apiMsg,
+                    ]);
+                    $lastError = new \RuntimeException('OpenAI отклонил запрос (HTTP 400): ' . $apiMsg);
+                    break;
+                }
+
+                // HTTP 429: rate limited — exponential back-off, then give up
                 if ($status === 429 && $attempt < $this->retries) {
                     sleep(min(2 ** $attempt * 3, 30));
                     $attempt++;
@@ -143,6 +174,10 @@ class OpenAiSeoProvider implements SeoAiProvider
                     break;
                 }
 
+                break;
+
+            } catch (\Illuminate\Http\Client\ConnectionException $e) {
+                $lastError = new \RuntimeException('Таймаут или недоступность api.openai.com: ' . $e->getMessage());
                 break;
 
             } catch (\Throwable $e) {
@@ -207,28 +242,31 @@ PROMPT;
 
         $lines = [
             'ТОВАР ДЛЯ SEO-ОПТИМИЗАЦИИ:',
-            'Название: ' . ($data['name'] ?? ''),
-            'Артикул: '  . ($data['sku'] ?? ''),
+            'Название: '  . ($data['name'] ?? ''),
+            'Артикул: '   . ($data['sku'] ?? ''),
         ];
 
         if ($brand) {
             $lines[] = 'Бренд: ' . $brand;
         }
         if (!empty($data['category'])) {
-            $lines[] = 'Категория: ' . $data['category'];
+            $lines[] = 'Основная категория: ' . $data['category'];
         }
         if (!empty($data['category_path'])) {
-            $lines[] = 'Иерархия: ' . $data['category_path'];
+            $lines[] = 'Иерархия категорий: ' . $data['category_path'];
+        }
+        if (!empty($data['manual_categories'])) {
+            $lines[] = 'Категории сайта: ' . implode(', ', (array) $data['manual_categories']);
         }
         if (!empty($data['description'])) {
-            $lines[] = 'Описание из источника: ' . mb_substr($data['description'], 0, 800);
+            $lines[] = 'Описание: ' . mb_substr($data['description'], 0, 800);
         }
         if (!empty($data['editorial_description'])) {
-            $lines[] = 'Редакционное описание (уже есть, улучши или оставь): '
+            $lines[] = 'Редакционное описание (есть, улучши или оставь): '
                      . mb_substr($data['editorial_description'], 0, 500);
         }
         if (!empty($data['existing_seo'])) {
-            $lines[] = 'Текущее опубликованное SEO (для сравнения, не копировать): '
+            $lines[] = 'Текущее SEO (не копировать, только для контекста): '
                      . json_encode($data['existing_seo'], JSON_UNESCAPED_UNICODE);
         }
         if (!empty($data['attributes'])) {
@@ -236,8 +274,11 @@ PROMPT;
                 ->map(fn ($v, $k) => is_array($v)
                     ? (($v['name'] ?? $k) . ': ' . ($v['value'] ?? ''))
                     : "$k: $v")
+                ->filter(fn ($s) => trim($s) !== ':')
                 ->join('; ');
-            $lines[] = 'Характеристики: ' . $attrStr;
+            if ($attrStr) {
+                $lines[] = 'Характеристики: ' . $attrStr;
+            }
         }
 
         return implode("\n", $lines);
