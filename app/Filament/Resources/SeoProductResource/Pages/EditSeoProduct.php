@@ -10,6 +10,7 @@ use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\EditRecord;
 use Filament\Support\Enums\Width;
+use Illuminate\Support\Facades\DB;
 
 class EditSeoProduct extends EditRecord
 {
@@ -102,6 +103,76 @@ class EditSeoProduct extends EditRecord
                     ProductSeoOverride::where('sku', $this->record->sku)->delete();
                     Notification::make()->title('Индивидуальное SEO удалено')->success()->send();
                     $this->redirect($this->getResource()::getUrl('index'));
+                })
+                ->visible(fn () => !empty($this->record->seoOverride)),
+
+            Action::make('rollback')
+                ->label('Восстановить последнюю публикацию')
+                ->icon('heroicon-o-arrow-uturn-left')
+                ->color('gray')
+                ->requiresConfirmation()
+                ->modalHeading('Восстановить последнюю публикацию?')
+                ->modalDescription('SEO вернётся к значениям на момент последней публикации. Статус сбросится до "Черновик".')
+                ->action(function () {
+                    $sku = $this->record->sku;
+
+                    $restored = [];
+                    foreach (['seo_title', 'meta_description', 'h1'] as $field) {
+                        $val = SeoRevision::where('entity_type', 'product')
+                            ->where('entity_id', $sku)
+                            ->where('field', $field)
+                            ->where('status', 'published')
+                            ->latest()
+                            ->value('new_value');
+                        if ($val !== null) {
+                            $restored[$field] = $val;
+                        }
+                    }
+
+                    if (empty($restored)) {
+                        Notification::make()
+                            ->title('Нет данных для восстановления')
+                            ->body('SEO для этого товара ещё ни разу не публиковалось.')
+                            ->warning()
+                            ->send();
+                        return;
+                    }
+
+                    $override = $this->record->seoOverride;
+                    if (!$override) {
+                        Notification::make()->title('Нет SEO для восстановления')->warning()->send();
+                        return;
+                    }
+
+                    DB::transaction(function () use ($override, $restored, $sku) {
+                        $oldValues = [];
+                        foreach ($restored as $field => $value) {
+                            $oldValues[$field] = $override->$field;
+                        }
+
+                        $override->update(array_merge($restored, ['status' => 'draft']));
+
+                        foreach ($restored as $field => $value) {
+                            SeoRevision::record(
+                                entityType: 'product',
+                                entityId:   $sku,
+                                field:      $field,
+                                oldValue:   $oldValues[$field],
+                                newValue:   $value,
+                                source:     'rollback',
+                                changedBy:  auth()->user()?->email,
+                                status:     'draft',
+                            );
+                        }
+                    });
+
+                    Notification::make()
+                        ->title('Восстановлено из публикации')
+                        ->body('Статус: Черновик. Проверьте и опубликуйте заново.')
+                        ->success()
+                        ->send();
+
+                    $this->redirect($this->getResource()::getUrl('edit', ['record' => $sku]));
                 })
                 ->visible(fn () => !empty($this->record->seoOverride)),
         ];

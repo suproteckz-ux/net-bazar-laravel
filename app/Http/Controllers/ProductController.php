@@ -69,7 +69,11 @@ class ProductController extends Controller
             ->leftJoin('kaspi_lookup as kl', function ($join) {
                 $join->on('kl.sku', '=', 'p.sku')->where('kl.status', '=', 'resolved');
             })
-            ->leftJoin('product_seo_overrides as seo', 'seo.sku', '=', 'p.sku')
+            ->leftJoin('product_seo_overrides as seo', function ($join) {
+                // Only join PUBLISHED overrides — drafts must never reach the public site
+                $join->on('seo.sku', '=', 'p.sku')
+                     ->where('seo.status', '=', 'published');
+            })
             ->where('p.sku', $sku)
             ->select(
                 'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt', 'p.present',

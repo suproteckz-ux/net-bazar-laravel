@@ -18,6 +18,7 @@ class ProductSeoOverride extends Model
         'seo_title',
         'meta_description',
         'h1',
+        'draft_editorial_description',
         'status',
         'applied_by',
         'applied_version',

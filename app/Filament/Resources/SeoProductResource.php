@@ -139,6 +139,13 @@ class SeoProductResource extends Resource
                         ->helperText('Пусто — используется исходное название товара.')
                         ->columnSpanFull(),
 
+                    Textarea::make('draft_editorial_description')
+                        ->label('Редакционное описание (черновик)')
+                        ->rows(5)
+                        ->maxLength(2000)
+                        ->helperText('Черновик. При публикации SEO скопируется в карточку товара.')
+                        ->columnSpanFull(),
+
                     Select::make('status')
                         ->label('Статус')
                         ->options([

@@ -79,13 +79,14 @@ class SeoGenerationService
         $override = ProductSeoOverride::updateOrCreate(
             ['sku' => $sku],
             [
-                'seo_title'        => $result['seo_title'],
-                'meta_description' => $result['meta_description'],
-                'h1'               => $result['h1'],
-                'status'           => 'draft',
-                'ai_generated'     => true,
-                'ai_model'         => $this->resolvedModel(),
-                'generated_at'     => now(),
+                'seo_title'                   => $result['seo_title'],
+                'meta_description'            => $result['meta_description'],
+                'h1'                          => $result['h1'],
+                'draft_editorial_description' => $result['editorial_description'] ?? null,
+                'status'                      => 'draft',
+                'ai_generated'                => true,
+                'ai_model'                    => $this->resolvedModel(),
+                'generated_at'                => now(),
             ]
         );
 
@@ -157,28 +158,47 @@ class SeoGenerationService
         }
 
         DB::transaction(function () use ($override, $sku, $approvedBy) {
+            $previousStatus = $override->status;
+
             $override->update([
                 'status'      => 'published',
                 'approved_by' => $approvedBy ?? auth()->user()?->email,
                 'approved_at' => now(),
             ]);
 
-            // Copy editorial description to products table if it was generated
-            if ($override->ai_generated && !empty($override->getAttributes()['editorial_description_draft'] ?? null)) {
-                // Note: editorial_description lives on Product, not on the override in current schema
-                // Only update if override has an editorial description to publish
+            // Record each field value at publication time — these snapshots enable rollback
+            foreach (['seo_title', 'meta_description', 'h1'] as $field) {
+                if (!empty($override->$field)) {
+                    SeoRevision::record(
+                        entityType: 'product',
+                        entityId:   $sku,
+                        field:      $field,
+                        oldValue:   null,
+                        newValue:   $override->$field,
+                        source:     'publish',
+                        changedBy:  $approvedBy ?? auth()->user()?->email,
+                        status:     'published',
+                    );
+                }
             }
 
             SeoRevision::record(
                 entityType: 'product',
                 entityId:   $sku,
                 field:      'status',
-                oldValue:   'draft',
+                oldValue:   $previousStatus,
                 newValue:   'published',
                 source:     'manual',
                 changedBy:  $approvedBy ?? auth()->user()?->email,
                 status:     'published',
             );
+
+            // Copy AI editorial description to products table when publishing
+            if (!empty($override->draft_editorial_description)) {
+                DB::table('products')
+                    ->where('sku', $sku)
+                    ->update(['editorial_description' => $override->draft_editorial_description]);
+            }
         });
 
         return $override->fresh();
