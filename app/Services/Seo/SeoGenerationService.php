@@ -6,6 +6,7 @@ use App\Models\AiUsageLog;
 use App\Models\ProductSeoOverride;
 use App\Models\SeoAiSetting;
 use App\Models\SeoRevision;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -206,6 +207,13 @@ class SeoGenerationService
 
     private function checkCostLimits(): void
     {
+        // Serialise budget reads so parallel queue workers can't both pass the same threshold.
+        // The lock is held only for the DB read (< 100 ms), not during the OpenAI call.
+        // Residual over-spend risk: at most one additional request worth of cost if two workers
+        // pass the check before either records usage.  Production queue runs 1 worker by default.
+        $lock    = Cache::lock('seo-budget-check', 10);
+        $acquired = $lock->get();
+
         try {
             $s = SeoAiSetting::current();
 
@@ -230,6 +238,10 @@ class SeoGenerationService
             throw $e;
         } catch (\Throwable) {
             // If limit check fails (table doesn't exist yet), allow generation
+        } finally {
+            if ($acquired) {
+                $lock->release();
+            }
         }
     }
 

@@ -4,6 +4,7 @@ namespace App\Filament\Pages;
 
 use App\Models\AiUsageLog;
 use App\Models\SeoAiSetting;
+use Illuminate\Support\Facades\Schema as DbSchema;
 use App\Services\Seo\OpenAiSeoProvider;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Placeholder;
@@ -52,30 +53,29 @@ class SeoAiSettings extends Page
 
     public function mount(): void
     {
-        try {
-            $s = SeoAiSetting::current();
-            $this->provider           = $s->provider;
-            $this->model              = $s->model;
-            $this->maxTokens          = $s->max_tokens;
-            $this->timeoutSeconds     = $s->timeout_seconds;
-            $this->retries            = $s->retries;
-            $this->concurrentRequests = $s->concurrent_requests;
-            $this->dailyLimitUsd      = (float) $s->daily_limit_usd;
-            $this->monthlyLimitUsd    = (float) $s->monthly_limit_usd;
-            $this->jobLimitUsd        = (float) $s->job_limit_usd;
-            $this->batchSize          = $s->batch_size;
-        } catch (\Throwable) {
-            // Table may not exist yet — keep property defaults; settings become writable after migration
+        if (!DbSchema::hasTable('seo_ai_settings')) {
+            // Migration not yet run — keep class-level property defaults
+            return;
         }
+        $s = SeoAiSetting::current();
+        $this->provider           = $s->provider;
+        $this->model              = $s->model;
+        $this->maxTokens          = $s->max_tokens;
+        $this->timeoutSeconds     = $s->timeout_seconds;
+        $this->retries            = $s->retries;
+        $this->concurrentRequests = $s->concurrent_requests;
+        $this->dailyLimitUsd      = (float) $s->daily_limit_usd;
+        $this->monthlyLimitUsd    = (float) $s->monthly_limit_usd;
+        $this->jobLimitUsd        = (float) $s->job_limit_usd;
+        $this->batchSize          = $s->batch_size;
     }
 
     private function getSetting(): ?SeoAiSetting
     {
-        try {
-            return SeoAiSetting::current();
-        } catch (\Throwable) {
+        if (!DbSchema::hasTable('seo_ai_settings')) {
             return null;
         }
+        return SeoAiSetting::current(); // real errors (Crypt, SQL) surface normally
     }
 
     public function content(Schema $schema): Schema
@@ -264,11 +264,11 @@ class SeoAiSettings extends Page
 
     public function saveSettings(): void
     {
-        $s = $this->getSetting();
-        if (!$s) {
-            Notification::make()->title('Таблица настроек недоступна')->body('Выполните миграции базы данных.')->danger()->send();
+        if (!DbSchema::hasTable('seo_ai_settings')) {
+            Notification::make()->title('Таблица настроек недоступна')->body('Выполните php artisan migrate в Laravel Toolkit.')->danger()->send();
             return;
         }
+        $s = SeoAiSetting::current();
         $s->provider            = $this->provider;
         $s->model               = $this->model;
         $s->max_tokens          = $this->maxTokens;
@@ -295,11 +295,11 @@ class SeoAiSettings extends Page
 
     public function testConnection(): void
     {
-        $s = $this->getSetting();
-        if (!$s) {
-            Notification::make()->title('Настройки недоступны')->body('Выполните миграции.')->danger()->send();
+        if (!DbSchema::hasTable('seo_ai_settings')) {
+            Notification::make()->title('Таблица настроек недоступна')->body('Выполните php artisan migrate в Laravel Toolkit.')->danger()->send();
             return;
         }
+        $s = SeoAiSetting::current();
 
         if ($s->provider !== 'openai') {
             Notification::make()

@@ -268,7 +268,10 @@ class SeoProductResource extends Resource
                     ->sortable()
                     ->tooltip(fn ($record) => $record->name)
                     ->limit(48)
-                    ->description(fn ($record) => $record->sku)
+                    ->description(function ($record) {
+                        $brand = ($record->brand && $record->brand !== 'No brand') ? $record->brand : null;
+                        return $record->sku . ($brand ? ' · ' . $brand : '');
+                    })
                     ->color(fn ($record) => $record->present ? null : 'gray'),
 
                 // Compact fill indicators — icon per SEO field

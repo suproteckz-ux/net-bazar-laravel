@@ -69,10 +69,16 @@ class SeoAiSetting extends Model
     public static function current(): self
     {
         return static::firstOrCreate(['id' => 1], [
-            'provider'    => config('seo.ai.provider', 'mock'),
-            'model'       => config('seo.ai.model', 'gpt-4o-mini'),
-            'max_tokens'  => config('seo.ai.max_tokens', 1200),
-            'batch_size'  => config('seo.batch_size', 25),
+            'provider'            => config('seo.ai.provider', 'mock'),
+            'model'               => config('seo.ai.model', 'gpt-4o-mini'),
+            'max_tokens'          => config('seo.ai.max_tokens', 1200),
+            'timeout_seconds'     => 45,
+            'retries'             => 2,
+            'concurrent_requests' => 3,
+            'daily_limit_usd'     => 0,
+            'monthly_limit_usd'   => 0,
+            'job_limit_usd'       => 0,
+            'batch_size'          => config('seo.batch_size', 25),
         ]);
     }
 

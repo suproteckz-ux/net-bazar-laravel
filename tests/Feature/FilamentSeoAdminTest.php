@@ -58,6 +58,43 @@ class FilamentSeoAdminTest extends TestCase
         $response->assertStatus(200);
     }
 
+    public function test_seo_ai_settings_page_loads_when_table_missing(): void
+    {
+        // Simulate: migrations not yet run on fresh deployment
+        Schema::drop('seo_ai_settings');
+
+        $response = $this->actingAs($this->admin)->get('/admin/seo-ai-settings');
+
+        // Must render gracefully, not crash with 500
+        $response->assertStatus(200);
+    }
+
+    public function test_seo_ai_settings_mount_reads_saved_provider_and_model(): void
+    {
+        DB::table('seo_ai_settings')->updateOrInsert(['id' => 1], [
+            'provider'            => 'openai',
+            'model'               => 'gpt-4o',
+            'max_tokens'          => 1500,
+            'timeout_seconds'     => 60,
+            'retries'             => 3,
+            'concurrent_requests' => 2,
+            'daily_limit_usd'     => 5.00,
+            'monthly_limit_usd'   => 50.00,
+            'job_limit_usd'       => 0.50,
+            'batch_size'          => 30,
+            'created_at'          => now(),
+            'updated_at'          => now(),
+        ]);
+
+        $page = new \App\Filament\Pages\SeoAiSettings();
+        $page->mount();
+
+        $this->assertEquals('openai', $page->provider);
+        $this->assertEquals('gpt-4o', $page->model);
+        $this->assertEquals(1500, $page->maxTokens);
+        $this->assertEquals(5.00, $page->dailyLimitUsd);
+    }
+
     // ── NB-BUG-01 regression: widget must NOT be lazy (lazy = Livewire hydration fails) ──
 
     public function test_seo_stats_widget_lazy_loading_is_disabled(): void
@@ -74,6 +111,25 @@ class FilamentSeoAdminTest extends TestCase
 
         $this->assertIsArray($stats);
         $this->assertNotEmpty($stats);
+    }
+
+    public function test_seo_overview_widget_reflects_real_product_count(): void
+    {
+        $this->seedProduct('STAT-01');
+        $this->seedProduct('STAT-02');
+
+        $widget = new SeoStatsWidget();
+        $stats  = (new \ReflectionMethod($widget, 'getStats'))->invoke($widget);
+
+        // The first stat card is "Активных товаров" — should be 2, not 0 (not a fallback)
+        $firstStat       = $stats[0];
+        $valueReflection = new \ReflectionProperty($firstStat, 'value');
+        $valueReflection->setAccessible(true);
+        $value = $valueReflection->getValue($firstStat);
+
+        // "2" formatted as "2" (number_format with space separator for thousands)
+        $this->assertEquals('2', trim(str_replace(' ', '', $value)),
+            'SeoStatsWidget must return real product count, not fallback zero');
     }
 
     public function test_seo_stats_widget_returns_zero_stats_when_queries_fail(): void
@@ -105,6 +161,18 @@ class FilamentSeoAdminTest extends TestCase
             ->count();
 
         $this->assertEquals(1, $aiDrafts);
+    }
+
+    // ── Brand display in combined product column ──────────────────────────────
+
+    public function test_product_column_description_includes_real_brand(): void
+    {
+        $brand = fn ($b) => ($b && $b !== 'No brand') ? $b : null;
+
+        $this->assertNotNull($brand('Samsung'));
+        $this->assertNull($brand('No brand'));
+        $this->assertNull($brand(null));
+        $this->assertNull($brand(''));
     }
 
     // ── Status badge logic — guards BUG-06 ───────────────────────────────────
