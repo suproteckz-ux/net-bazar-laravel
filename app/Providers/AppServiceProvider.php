@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Models\SeoAiSetting;
 use App\Services\Seo\MockSeoAiProvider;
 use App\Services\Seo\OpenAiSeoProvider;
 use App\Services\Seo\SeoAiProvider;
@@ -13,8 +14,23 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->singleton(SeoAiProvider::class, function () {
-            $provider = config('seo.ai.provider', 'mock');
-            return $provider === 'openai' ? new OpenAiSeoProvider() : new MockSeoAiProvider();
+            // Read provider from DB settings; fall back to env/config
+            try {
+                $provider = SeoAiSetting::current()->provider;
+            } catch (\Throwable) {
+                $provider = config('seo.ai.provider', 'mock');
+            }
+
+            return match($provider) {
+                'openai'   => new OpenAiSeoProvider(),
+                'disabled' => new class implements SeoAiProvider {
+                    public function generateProductSeo(array $productData): array
+                    {
+                        throw new \RuntimeException('AI-генерация отключена в настройках.');
+                    }
+                },
+                default => new MockSeoAiProvider(),
+            };
         });
     }
 

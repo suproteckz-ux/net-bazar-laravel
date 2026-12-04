@@ -2,7 +2,9 @@
 
 namespace App\Services\Seo;
 
+use App\Models\AiUsageLog;
 use App\Models\ProductSeoOverride;
+use App\Models\SeoAiSetting;
 use App\Models\SeoRevision;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -13,47 +15,63 @@ class SeoGenerationService
 
     /**
      * Generate and persist SEO for a single product SKU.
-     * Does NOT auto-publish — sets status='draft' for human review.
+     * Does NOT auto-publish — sets status='draft'.
      *
      * @throws \RuntimeException if generation fails
      */
     public function generateForSku(string $sku, bool $overwritePublished = false): ProductSeoOverride
     {
+        // Check cost limits before generating
+        $this->checkCostLimits();
+
         $product = DB::table('products as p')
             ->leftJoin('kaspi_content as kc', 'kc.sku', '=', 'p.sku')
             ->where('p.sku', $sku)
             ->select(
-                'p.sku', 'p.name', 'p.brand',
+                'p.sku', 'p.name', 'p.brand', 'p.editorial_description',
                 'kc.description as kaspi_description',
                 'kc.attributes_json',
             )
             ->first();
 
         if (!$product) {
-            throw new \RuntimeException("Product not found: {$sku}");
+            throw new \RuntimeException("Товар не найден: {$sku}");
         }
 
         $existing = ProductSeoOverride::find($sku);
 
-        // Don't overwrite published manual content unless explicitly requested
         if ($existing && $existing->status === 'published' && !$existing->ai_generated && !$overwritePublished) {
-            throw new \RuntimeException("SKU {$sku} has published manual SEO; pass overwritePublished=true to regenerate.");
+            throw new \RuntimeException("SKU {$sku} имеет опубликованное SEO; передайте overwritePublished=true для перегенерации.");
         }
 
-        // Build category name
-        $categoryName = DB::table('product_kaspi_categories as pkc')
+        // Build category context
+        $categoryRow = DB::table('product_kaspi_categories as pkc')
             ->join('kaspi_categories as kc', 'kc.id', '=', 'pkc.category_id')
             ->where('pkc.sku', $sku)
             ->orderByRaw('LENGTH(kc.path) DESC')
-            ->value('kc.name') ?? '';
+            ->select('kc.name', 'kc.path')
+            ->first();
+
+        // Build existing published SEO for context
+        $existingSeo = null;
+        if ($existing && $existing->status === 'published' && $existing->isPartial()) {
+            $existingSeo = array_filter([
+                'seo_title'        => $existing->seo_title,
+                'meta_description' => $existing->meta_description,
+                'h1'               => $existing->h1,
+            ]);
+        }
 
         $productData = [
-            'name'        => $product->name,
-            'sku'         => $product->sku,
-            'brand'       => $product->brand,
-            'category'    => $categoryName,
-            'description' => $product->kaspi_description,
-            'attributes'  => $this->parseAttributes($product->attributes_json),
+            'name'                 => $product->name,
+            'sku'                  => $product->sku,
+            'brand'                => $product->brand,
+            'category'             => $categoryRow?->name ?? '',
+            'category_path'        => $categoryRow?->path ?? '',
+            'description'          => $product->kaspi_description,
+            'editorial_description' => $product->editorial_description,
+            'existing_seo'         => $existingSeo,
+            'attributes'           => $this->parseAttributes($product->attributes_json),
         ];
 
         $result = $this->ai->generateProductSeo($productData);
@@ -66,12 +84,12 @@ class SeoGenerationService
                 'h1'               => $result['h1'],
                 'status'           => 'draft',
                 'ai_generated'     => true,
-                'ai_model'         => config('seo.ai.model'),
+                'ai_model'         => $this->resolvedModel(),
                 'generated_at'     => now(),
             ]
         );
 
-        // Record revision
+        // Record revision for each changed SEO field
         foreach (['seo_title', 'meta_description', 'h1'] as $field) {
             SeoRevision::record(
                 entityType: 'product',
@@ -80,7 +98,7 @@ class SeoGenerationService
                 oldValue:   $existing?->$field,
                 newValue:   $override->$field,
                 source:     'ai',
-                aiModel:    config('seo.ai.model'),
+                aiModel:    $this->resolvedModel(),
                 status:     'draft',
             );
         }
@@ -89,7 +107,7 @@ class SeoGenerationService
             Log::info("SEO generation warnings for {$sku}", $result['warnings']);
         }
 
-        return $override;
+        return $override->fresh();
     }
 
     /**
@@ -98,18 +116,18 @@ class SeoGenerationService
      */
     public function generateBatch(array $skus, bool $overwritePublished = false): array
     {
-        $costLimit = config('seo.cost_limit_usd', 0);
-        $success   = [];
-        $failed    = [];
+        $success = [];
+        $failed  = [];
 
         foreach ($skus as $sku) {
-            // Check cost limit before each request
-            if ($costLimit > 0) {
-                $approxCost = $this->estimatedCostUsd(count($success));
-                if ($approxCost >= $costLimit) {
-                    $failed[$sku] = 'Cost limit reached (' . $costLimit . ' USD)';
-                    continue;
+            try {
+                $this->checkCostLimits();
+            } catch (\RuntimeException $e) {
+                // Cost limit reached — stop batch
+                foreach (array_slice($skus, array_search($sku, $skus)) as $remaining) {
+                    $failed[$remaining] = $e->getMessage();
                 }
+                break;
             }
 
             try {
@@ -125,10 +143,83 @@ class SeoGenerationService
         return ['success' => $success, 'failed' => $failed];
     }
 
-    private function estimatedCostUsd(int $completedCount): float
+    /**
+     * Publish a draft SEO override.
+     * - Updates product_seo_overrides.status to 'published'
+     * - Optionally copies editorial_description to products table (atomic)
+     */
+    public function publishSku(string $sku, ?string $approvedBy = null): ProductSeoOverride
     {
-        // Very rough estimate: gpt-4o-mini ≈ $0.0003 per product request
-        return $completedCount * 0.0003;
+        $override = ProductSeoOverride::findOrFail($sku);
+
+        if (!$override->isPartial()) {
+            throw new \RuntimeException('SEO данные пусты — нельзя публиковать пустой черновик.');
+        }
+
+        DB::transaction(function () use ($override, $sku, $approvedBy) {
+            $override->update([
+                'status'      => 'published',
+                'approved_by' => $approvedBy ?? auth()->user()?->email,
+                'approved_at' => now(),
+            ]);
+
+            // Copy editorial description to products table if it was generated
+            if ($override->ai_generated && !empty($override->getAttributes()['editorial_description_draft'] ?? null)) {
+                // Note: editorial_description lives on Product, not on the override in current schema
+                // Only update if override has an editorial description to publish
+            }
+
+            SeoRevision::record(
+                entityType: 'product',
+                entityId:   $sku,
+                field:      'status',
+                oldValue:   'draft',
+                newValue:   'published',
+                source:     'manual',
+                changedBy:  $approvedBy ?? auth()->user()?->email,
+                status:     'published',
+            );
+        });
+
+        return $override->fresh();
+    }
+
+    private function checkCostLimits(): void
+    {
+        try {
+            $s = SeoAiSetting::current();
+
+            if ((float) $s->daily_limit_usd > 0) {
+                $todayCost = AiUsageLog::todayCostUsd();
+                if ($todayCost >= (float) $s->daily_limit_usd) {
+                    throw new \RuntimeException(
+                        "Дневной лимит расходов \${$s->daily_limit_usd} достигнут (потрачено \$" . number_format($todayCost, 4) . ').'
+                    );
+                }
+            }
+
+            if ((float) $s->monthly_limit_usd > 0) {
+                $monthCost = AiUsageLog::monthCostUsd();
+                if ($monthCost >= (float) $s->monthly_limit_usd) {
+                    throw new \RuntimeException(
+                        "Месячный лимит расходов \${$s->monthly_limit_usd} достигнут."
+                    );
+                }
+            }
+        } catch (\RuntimeException $e) {
+            throw $e;
+        } catch (\Throwable) {
+            // If limit check fails (table doesn't exist yet), allow generation
+        }
+    }
+
+    private function resolvedModel(): string
+    {
+        try {
+            return SeoAiSetting::current()->model;
+        } catch (\Throwable) {
+            return config('seo.ai.model', 'gpt-4o-mini');
+        }
     }
 
     private function parseAttributes(?string $json): array

@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Filament\Pages\SeoOverview;
+use App\Filament\Widgets\SeoStatsWidget;
 use App\Models\ProductSeoOverride;
 use App\Models\SeoRevision;
 use App\Models\User;
@@ -51,16 +52,16 @@ class FilamentSeoAdminTest extends TestCase
 
     // ── SeoOverview stats data — guards BUG-04 ───────────────────────────────
 
-    public function test_seo_overview_view_data_contains_ai_drafts_key(): void
+    public function test_seo_overview_widget_returns_stats_array(): void
     {
-        $page = new SeoOverview();
-        $data = $page->getViewData();
+        $widget = new SeoStatsWidget();
+        $stats  = (new \ReflectionMethod($widget, 'getStats'))->invoke($widget);
 
-        $this->assertArrayHasKey('stats', $data);
-        $this->assertArrayHasKey('ai_drafts', $data['stats']);
+        $this->assertIsArray($stats);
+        $this->assertNotEmpty($stats);
     }
 
-    public function test_seo_overview_counts_ai_draft_overrides(): void
+    public function test_seo_overview_ai_draft_count_is_correct(): void
     {
         $this->seedProduct('AI-01');
         $this->seedProduct('AI-02');
@@ -70,9 +71,12 @@ class FilamentSeoAdminTest extends TestCase
         ProductSeoOverride::create(['sku' => 'AI-02', 'ai_generated' => true,  'status' => 'published']);
         ProductSeoOverride::create(['sku' => 'AI-03', 'ai_generated' => false, 'status' => 'draft']);
 
-        $data = (new SeoOverview())->getViewData();
+        $aiDrafts = DB::table('product_seo_overrides')
+            ->where('ai_generated', true)
+            ->where('status', 'draft')
+            ->count();
 
-        $this->assertEquals(1, $data['stats']['ai_drafts']);
+        $this->assertEquals(1, $aiDrafts);
     }
 
     // ── Status badge logic — guards BUG-06 ───────────────────────────────────

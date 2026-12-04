@@ -9,10 +9,13 @@ use App\Services\Seo\SeoGenerationService;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\EditRecord;
+use Filament\Support\Enums\Width;
 
 class EditSeoProduct extends EditRecord
 {
     protected static string $resource = SeoProductResource::class;
+
+    protected Width|string|null $maxContentWidth = Width::Full;
 
     protected function getHeaderActions(): array
     {
@@ -24,23 +27,59 @@ class EditSeoProduct extends EditRecord
                 ->requiresConfirmation()
                 ->modalHeading('Сгенерировать SEO через AI?')
                 ->modalDescription('Результат будет сохранён как черновик. Текущие опубликованные данные не изменятся.')
+                ->action(fn (SeoGenerationService $seoGen) => $this->handleGenerate($seoGen, false))
+                ->visible(fn () => empty($this->record->seoOverride)),
+
+            Action::make('regenerate_ai')
+                ->label('Перегенерировать')
+                ->icon('heroicon-o-arrow-path')
+                ->color('warning')
+                ->requiresConfirmation()
+                ->modalHeading('Перегенерировать SEO?')
+                ->modalDescription('Существующий черновик будет заменён новым. Статус сбросится до "Черновик".')
+                ->action(fn (SeoGenerationService $seoGen) => $this->handleGenerate($seoGen, true))
+                ->visible(fn () => !empty($this->record->seoOverride)),
+
+            Action::make('approve')
+                ->label('Согласовать')
+                ->icon('heroicon-o-check-badge')
+                ->color('info')
+                ->requiresConfirmation()
+                ->modalHeading('Отправить SEO на согласование?')
+                ->modalDescription('Статус изменится с "Черновик" на "Ожидает согласования".')
+                ->action(function () {
+                    $override = $this->record->fresh()->seoOverride;
+                    if (!$override) {
+                        Notification::make()->title('Нет SEO для согласования')->warning()->send();
+                        return;
+                    }
+                    if (!$override->isPartial()) {
+                        Notification::make()->title('SEO пустое — нечего согласовывать')->warning()->send();
+                        return;
+                    }
+                    $override->update(['status' => 'pending_approval']);
+                    Notification::make()->title('Статус: Ожидает согласования')->success()->send();
+                    $this->redirect($this->getResource()::getUrl('edit', ['record' => $this->record->sku]));
+                })
+                ->visible(fn () => $this->record->seoOverride?->status === 'draft'),
+
+            Action::make('publish')
+                ->label('Опубликовать')
+                ->icon('heroicon-o-globe-alt')
+                ->color('success')
+                ->requiresConfirmation()
+                ->modalHeading('Опубликовать SEO?')
+                ->modalDescription('SEO данные будут активны на сайте. Действие записывается в историю.')
                 ->action(function (SeoGenerationService $seoGen) {
                     try {
-                        $override = $seoGen->generateForSku($this->record->sku, false);
-                        Notification::make()
-                            ->title('SEO сгенерировано (черновик)')
-                            ->body('Используемый провайдер: ' . config('seo.ai.provider'))
-                            ->success()
-                            ->send();
+                        $seoGen->publishSku($this->record->sku, auth()->user()?->email);
+                        Notification::make()->title('SEO опубликовано')->success()->send();
                         $this->redirect($this->getResource()::getUrl('edit', ['record' => $this->record->sku]));
                     } catch (\Throwable $e) {
-                        Notification::make()
-                            ->title('Ошибка генерации')
-                            ->body($e->getMessage())
-                            ->danger()
-                            ->send();
+                        Notification::make()->title('Ошибка публикации')->body($e->getMessage())->danger()->send();
                     }
-                }),
+                })
+                ->visible(fn () => in_array($this->record->seoOverride?->status, ['draft', 'pending_approval', 'approved'])),
 
             Action::make('view_public')
                 ->label('Открыть страницу')
@@ -53,20 +92,42 @@ class EditSeoProduct extends EditRecord
                 ->visible(fn () => !empty($this->record->url_slug)),
 
             Action::make('reset_seo')
-                ->label('Сбросить на авто')
-                ->icon('heroicon-o-arrow-path')
-                ->color('warning')
+                ->label('Сбросить индивидуальное SEO')
+                ->icon('heroicon-o-trash')
+                ->color('danger')
                 ->requiresConfirmation()
+                ->modalHeading('Удалить индивидуальное SEO?')
+                ->modalDescription('Товар вернётся к автоматическому SEO на основе названия.')
                 ->action(function () {
                     ProductSeoOverride::where('sku', $this->record->sku)->delete();
+                    Notification::make()->title('Индивидуальное SEO удалено')->success()->send();
                     $this->redirect($this->getResource()::getUrl('index'));
-                }),
+                })
+                ->visible(fn () => !empty($this->record->seoOverride)),
         ];
+    }
+
+    protected function handleGenerate(SeoGenerationService $seoGen, bool $overwrite): void
+    {
+        try {
+            $seoGen->generateForSku($this->record->sku, $overwrite);
+            Notification::make()
+                ->title('SEO сгенерировано')
+                ->body('Статус: Черновик. Проверьте и опубликуйте.')
+                ->success()
+                ->send();
+            $this->redirect($this->getResource()::getUrl('edit', ['record' => $this->record->sku]));
+        } catch (\Throwable $e) {
+            Notification::make()
+                ->title('Ошибка генерации')
+                ->body($e->getMessage())
+                ->danger()
+                ->send();
+        }
     }
 
     protected function afterSave(): void
     {
-        // Record revision for each changed SEO field
         $override = $this->record->seoOverride;
         if ($override) {
             foreach (['seo_title', 'meta_description', 'h1'] as $field) {
@@ -87,6 +148,6 @@ class EditSeoProduct extends EditRecord
 
     protected function getRedirectUrl(): string
     {
-        return $this->getResource()::getUrl('index');
+        return $this->getResource()::getUrl('edit', ['record' => $this->getRecord()]);
     }
 }

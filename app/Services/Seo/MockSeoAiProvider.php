@@ -2,34 +2,43 @@
 
 namespace App\Services\Seo;
 
-// Used when SEO_AI_PROVIDER=mock (no real API key required).
-// Produces deterministic placeholder output so the full generation pipeline
-// can be exercised without real API calls or cost.
+// Used when SEO_AI_PROVIDER=mock or provider=mock in seo_ai_settings.
+// Produces deterministic output so the full generation pipeline can be exercised
+// without real API calls or cost. Does NOT use unconfirmed marketing claims.
 class MockSeoAiProvider implements SeoAiProvider
 {
     public function generateProductSeo(array $productData): array
     {
         $name     = $productData['name'] ?? 'Товар';
         $brand    = ($productData['brand'] ?? null) && ($productData['brand'] !== 'No brand')
-                        ? $productData['brand']
-                        : null;
+                        ? $productData['brand'] : null;
         $category = $productData['category'] ?? '';
         $sku      = $productData['sku'] ?? '';
 
         $brandPrefix = $brand ? $brand . ' ' : '';
 
+        // Description built only from confirmed data (name, brand, category, sku)
+        $descParts = [$brandPrefix . $name];
+        if ($category) {
+            $descParts[] = 'Категория: ' . $category;
+        }
+        $descParts[] = 'Арт. ' . $sku;
+
         return [
-            'seo_title'             => $brandPrefix . $name . ' — купить в Алматы | NetBazar',
-            'meta_description'      => $brandPrefix . $name . ' по лучшей цене в Алматы и с доставкой по Казахстану. '
-                                     . ($category ? $category . '. ' : '')
-                                     . 'Заказывайте онлайн на NetBazar.',
+            'seo_title'             => mb_substr($brandPrefix . $name . ' — NetBazar', 0, 70),
+            'meta_description'      => mb_substr(implode('. ', $descParts) . '. Заказать в интернет-магазине NetBazar в Алматы.', 0, 160),
             'h1'                    => $brandPrefix . $name,
-            'editorial_description' => '[MOCK] Описание сгенерировано mock-провайдером для тестирования. '
+            'editorial_description' => '[MOCK] Описание сформировано mock-провайдером. '
                                      . 'Артикул: ' . $sku . '. '
+                                     . ($brand ? 'Производитель: ' . $brand . '. ' : '')
+                                     . ($category ? 'Категория: ' . $category . '. ' : '')
                                      . 'Замените на реальный контент после подключения OpenAI.',
             'primary_keyword'       => mb_strtolower($brandPrefix . $name),
-            'secondary_keywords'    => array_filter([$category ? 'купить ' . mb_strtolower($name) : null]),
-            'warnings'              => ['Содержимое сгенерировано mock-провайдером, не для публикации.'],
+            'secondary_keywords'    => array_values(array_filter([
+                $category ? 'купить ' . mb_strtolower($name) : null,
+            ])),
+            'search_intent'         => 'commercial',
+            'warnings'              => ['Mock-провайдер: контент не предназначен для публикации.'],
         ];
     }
 }

@@ -3,22 +3,26 @@
 namespace App\Filament\Resources;
 
 use App\Filament\Resources\SeoProductResource\Pages;
+use App\Jobs\GenerateProductSeoJob;
 use App\Models\Product;
 use App\Models\ProductSeoOverride;
-use App\Models\SeoRevision;
+use Filament\Actions\Action as TableAction;
+use Filament\Actions\BulkAction;
+use Filament\Actions\EditAction;
+use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Resources\Resource;
+use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
-use Filament\Actions\Action as TableAction;
-use Filament\Actions\BulkAction;
-use Filament\Actions\EditAction;
 use Filament\Tables;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\HtmlString;
 
 class SeoProductResource extends Resource
 {
@@ -42,7 +46,6 @@ class SeoProductResource extends Resource
     {
         return parent::getEloquentQuery()
             ->with(['seoOverride'])
-            ->withCount([])
             ->select([
                 'products.sku',
                 'products.name',
@@ -53,6 +56,198 @@ class SeoProductResource extends Resource
                 'products.editorial_description',
                 'products.source_category_id',
             ]);
+    }
+
+    public static function form(Schema $schema): Schema
+    {
+        return $schema->components([
+
+            // Block 1: Product context (collapsed)
+            Section::make('Данные товара')
+                ->schema([
+                    TextInput::make('name')
+                        ->label('Название товара')
+                        ->disabled()
+                        ->dehydrated(false),
+
+                    TextInput::make('brand')
+                        ->label('Бренд')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->formatStateUsing(fn ($state) => $state === 'No brand' ? '—' : ($state ?? '—')),
+
+                    TextInput::make('sku')
+                        ->label('Артикул')
+                        ->disabled()
+                        ->dehydrated(false),
+
+                    TextInput::make('url_slug')
+                        ->label('URL Slug')
+                        ->disabled()
+                        ->dehydrated(false),
+
+                    Textarea::make('editorial_description')
+                        ->label('Редакционное описание (на products)')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->rows(3)
+                        ->columnSpanFull(),
+                ])
+                ->columns(2)
+                ->collapsed(),
+
+            // Block 2+3: SEO editing via relationship
+            Section::make('SEO')
+                ->description('Пустые поля — используется автоматическое значение на основе названия товара.')
+                ->relationship('seoOverride')
+                ->schema([
+
+                    // AI info banner (shown when record is AI-generated)
+                    Placeholder::make('ai_info_banner')
+                        ->label('')
+                        ->content(fn ($record) => $record?->ai_generated
+                            ? new HtmlString(
+                                '<div class="rounded-md bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 px-4 py-2 text-sm text-primary-700 dark:text-primary-300">'
+                                . '✦ Сгенерировано AI'
+                                . ($record->ai_model ? ' · ' . e($record->ai_model) : '')
+                                . ($record->generated_at ? ' · ' . $record->generated_at->format('d.m.Y H:i') : '')
+                                . '</div>'
+                            )
+                            : new HtmlString('')
+                        )
+                        ->columnSpanFull()
+                        ->visible(fn ($record) => (bool) $record?->ai_generated),
+
+                    TextInput::make('seo_title')
+                        ->label('Meta Title')
+                        ->maxLength(255)
+                        ->helperText('Рекомендуется 50–70 символов.')
+                        ->live(debounce: 600)
+                        ->columnSpanFull(),
+
+                    Textarea::make('meta_description')
+                        ->label('Meta Description')
+                        ->maxLength(500)
+                        ->rows(3)
+                        ->helperText('Рекомендуется 120–160 символов.')
+                        ->live(debounce: 600)
+                        ->columnSpanFull(),
+
+                    TextInput::make('h1')
+                        ->label('SEO H1')
+                        ->maxLength(255)
+                        ->helperText('Пусто — используется исходное название товара.')
+                        ->columnSpanFull(),
+
+                    Select::make('status')
+                        ->label('Статус')
+                        ->options([
+                            'draft'            => 'Черновик',
+                            'pending_approval' => 'Ожидает согласования',
+                            'approved'         => 'Согласовано',
+                            'published'        => 'Опубликовано',
+                        ])
+                        ->default('draft'),
+                ])
+                ->columns(1),
+
+            // Block 4: SERP Preview
+            Section::make('Превью в поисковике')
+                ->description('Отражает последнее сохранённое состояние.')
+                ->schema([
+                    Placeholder::make('serp_preview')
+                        ->label('')
+                        ->content(function ($record) {
+                            $seo   = $record?->seoOverride;
+                            $title = $seo?->seo_title ?: ($record?->name ?? 'Название товара');
+                            $desc  = $seo?->meta_description ?: '';
+                            $slug  = $record?->url_slug ?? 'product';
+                            $url   = 'netbazar.kz/product/' . e($slug);
+
+                            $titleTrunc = mb_strlen($title) > 70 ? mb_substr($title, 0, 67) . '…' : $title;
+                            $descTrunc  = mb_strlen($desc) > 160 ? mb_substr($desc, 0, 157) . '…' : $desc;
+
+                            return new HtmlString(
+                                '<div class="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-5 max-w-2xl font-sans">'
+                                . '<div class="text-xs text-green-700 dark:text-green-500 mb-1 truncate">' . $url . '</div>'
+                                . '<div class="text-blue-700 dark:text-blue-400 text-lg font-medium hover:underline cursor-default leading-snug">' . e($titleTrunc) . '</div>'
+                                . ($descTrunc
+                                    ? '<div class="text-gray-600 dark:text-gray-400 text-sm mt-1 leading-relaxed">' . e($descTrunc) . '</div>'
+                                    : '<div class="text-gray-400 text-sm mt-1 italic">Meta description не задан</div>')
+                                . '</div>'
+                            );
+                        })
+                        ->columnSpanFull(),
+                ])
+                ->collapsible()
+                ->collapsed(false),
+
+            // Block 5: Revision history (collapsed)
+            Section::make('История изменений')
+                ->schema([
+                    Placeholder::make('revision_history')
+                        ->label('')
+                        ->content(function ($record) {
+                            $revisions = $record?->seoOverride?->revisions()
+                                ->orderByDesc('created_at')
+                                ->limit(20)
+                                ->get(['field', 'old_value', 'new_value', 'source', 'changed_by', 'ai_model', 'created_at']);
+
+                            if (!$revisions || $revisions->isEmpty()) {
+                                return new HtmlString('<p class="text-sm text-gray-400">История пуста.</p>');
+                            }
+
+                            $fieldLabels = [
+                                'seo_title'        => 'Meta Title',
+                                'meta_description' => 'Meta Desc.',
+                                'h1'               => 'H1',
+                                'status'           => 'Статус',
+                            ];
+                            $sourceLabels = [
+                                'ai'     => 'AI',
+                                'manual' => 'Вручную',
+                            ];
+
+                            $rows = '';
+                            foreach ($revisions as $rev) {
+                                $field  = $fieldLabels[$rev->field] ?? $rev->field;
+                                $source = $sourceLabels[$rev->source] ?? $rev->source;
+                                $who    = $rev->ai_model ?: $rev->changed_by ?: '—';
+                                $date   = $rev->created_at ? $rev->created_at->format('d.m.y H:i') : '';
+                                $old    = mb_strlen((string) $rev->old_value) > 40
+                                    ? mb_substr($rev->old_value, 0, 37) . '…' : ($rev->old_value ?: '—');
+                                $new    = mb_strlen((string) $rev->new_value) > 40
+                                    ? mb_substr($rev->new_value, 0, 37) . '…' : ($rev->new_value ?: '—');
+
+                                $rows .= '<tr class="border-t border-gray-100 dark:border-gray-800">'
+                                    . '<td class="py-1 pr-3 text-gray-500">' . e($date) . '</td>'
+                                    . '<td class="py-1 pr-3">' . e($field) . '</td>'
+                                    . '<td class="py-1 pr-3">' . e($source) . ' · ' . e($who) . '</td>'
+                                    . '<td class="py-1 pr-3 text-red-500 line-through">' . e($old) . '</td>'
+                                    . '<td class="py-1 text-green-600">' . e($new) . '</td>'
+                                    . '</tr>';
+                            }
+
+                            return new HtmlString(
+                                '<div class="overflow-x-auto">'
+                                . '<table class="w-full text-xs">'
+                                . '<thead><tr class="text-left text-gray-400">'
+                                . '<th class="pb-1 pr-3">Время</th>'
+                                . '<th class="pb-1 pr-3">Поле</th>'
+                                . '<th class="pb-1 pr-3">Источник</th>'
+                                . '<th class="pb-1 pr-3">Было</th>'
+                                . '<th class="pb-1">Стало</th>'
+                                . '</tr></thead>'
+                                . '<tbody>' . $rows . '</tbody>'
+                                . '</table>'
+                                . '</div>'
+                            );
+                        })
+                        ->columnSpanFull(),
+                ])
+                ->collapsed()
+                ->collapsible(),
+        ]);
     }
 
     public static function table(Table $table): Table
@@ -109,19 +304,16 @@ class SeoProductResource extends Resource
                     ->trueIcon('heroicon-o-check'),
 
                 Tables\Columns\BadgeColumn::make('seo_status')
-                    ->label('SEO статус')
+                    ->label('Заполненность')
                     ->getStateUsing(function ($record) {
                         $o = $record->seoOverride;
                         if (!$o) {
                             return 'fallback';
                         }
-                        $hasTitle = !empty($o->seo_title);
-                        $hasDesc  = !empty($o->meta_description);
-                        $hasH1    = !empty($o->h1);
-                        if ($hasTitle && $hasDesc && $hasH1) {
+                        if ($o->isComplete()) {
                             return 'complete';
                         }
-                        if ($hasTitle || $hasDesc || $hasH1) {
+                        if ($o->isPartial()) {
                             return 'partial';
                         }
                         return 'fallback';
@@ -141,18 +333,28 @@ class SeoProductResource extends Resource
                     ->label('Статус')
                     ->placeholder('—')
                     ->badge()
-                    ->color(fn ($state, $record) => match(true) {
-                        $state === 'published' && $record->seoOverride?->isPartial() => 'success',
-                        $state === 'pending_approval'                                 => 'warning',
-                        default                                                       => 'gray',
+                    ->color(fn ($state) => match($state) {
+                        'published'        => 'success',
+                        'pending_approval' => 'warning',
+                        'approved'         => 'info',
+                        'draft'            => 'gray',
+                        default            => 'gray',
                     })
-                    ->formatStateUsing(fn ($state, $record) => match(true) {
-                        $state === 'published' && $record->seoOverride?->isPartial() => 'Опубл.',
-                        $state === 'published'                                        => 'Пусто',
-                        $state === 'draft'            => 'Черновик',
-                        $state === 'pending_approval' => 'На согл.',
-                        default                       => '—',
+                    ->formatStateUsing(fn ($state) => match($state) {
+                        'published'        => 'Опубл.',
+                        'draft'            => 'Черновик',
+                        'pending_approval' => 'На согл.',
+                        'approved'         => 'Согл.',
+                        default            => '—',
                     }),
+
+                Tables\Columns\IconColumn::make('seoOverride.ai_generated')
+                    ->label('AI')
+                    ->boolean()
+                    ->trueColor('primary')
+                    ->trueIcon('heroicon-o-sparkles')
+                    ->falseIcon('heroicon-o-minus')
+                    ->placeholder('—'),
 
                 Tables\Columns\TextColumn::make('seoOverride.updated_at')
                     ->label('Изменено')
@@ -185,20 +387,47 @@ class SeoProductResource extends Resource
                                   ->whereNotNull('meta_description')->where('meta_description', '!=', '')
                                   ->whereNotNull('h1')->where('h1', '!=', '')
                             ),
-                            'partial' => $query->whereHas('seoOverride', fn ($q) =>
+                            'partial'  => $query->whereHas('seoOverride', fn ($q) =>
                                 $q->where(fn ($inner) =>
-                                    $inner->whereNotNull('seo_title')->where('seo_title', '!=', '')
-                                          ->orWhereNotNull('meta_description')->where('meta_description', '!=', '')
-                                          ->orWhereNotNull('h1')->where('h1', '!=', '')
+                                    $inner->where(fn ($x) => $x->whereNotNull('seo_title')->where('seo_title', '!=', ''))
+                                          ->orWhere(fn ($x) => $x->whereNotNull('meta_description')->where('meta_description', '!=', ''))
+                                          ->orWhere(fn ($x) => $x->whereNotNull('h1')->where('h1', '!=', ''))
                                 )
                             ),
-                            'missing' => $query->whereDoesntHave('seoOverride'),
-                            default   => $query,
+                            'missing'  => $query->whereDoesntHave('seoOverride'),
+                            default    => $query,
                         };
                     }),
 
+                SelectFilter::make('seo_workflow_status')
+                    ->label('Рабочий статус')
+                    ->relationship('seoOverride', 'status')
+                    ->options([
+                        'draft'            => 'Черновик',
+                        'pending_approval' => 'Ожидает согласования',
+                        'approved'         => 'Согласовано',
+                        'published'        => 'Опубликовано',
+                    ]),
+
+                SelectFilter::make('ai_generated')
+                    ->label('AI генерация')
+                    ->options([
+                        '1' => 'Сгенерировано AI',
+                        '0' => 'Написано вручную',
+                    ])
+                    ->query(function (Builder $query, array $data) {
+                        $val = $data['value'] ?? null;
+                        if ($val === '1') {
+                            return $query->whereHas('seoOverride', fn ($q) => $q->where('ai_generated', true));
+                        }
+                        if ($val === '0') {
+                            return $query->whereHas('seoOverride', fn ($q) => $q->where('ai_generated', false));
+                        }
+                        return $query;
+                    }),
+
                 SelectFilter::make('source')
-                    ->label('Источник')
+                    ->label('Источник товара')
                     ->options([
                         'feed'   => 'Из фида',
                         'manual' => 'Ручные',
@@ -217,84 +446,38 @@ class SeoProductResource extends Resource
                     ->visible(fn ($record) => !empty($record->url_slug)),
             ])
             ->bulkActions([
-                BulkAction::make('reset_seo')
-                    ->label('Сбросить SEO (вернуть авто)')
-                    ->icon('heroicon-o-arrow-path')
-                    ->color('warning')
+                BulkAction::make('generate_seo_bulk')
+                    ->label('Сгенерировать SEO выбранных')
+                    ->icon('heroicon-o-sparkles')
+                    ->color('primary')
                     ->requiresConfirmation()
+                    ->modalHeading('Запустить AI генерацию SEO?')
+                    ->modalDescription('Для каждого выбранного товара будет поставлена задача в очередь. Результаты появятся в статусе "Черновик".')
+                    ->action(function ($records) {
+                        $count = 0;
+                        foreach ($records as $record) {
+                            GenerateProductSeoJob::dispatch($record->sku, false);
+                            $count++;
+                        }
+                        \Filament\Notifications\Notification::make()
+                            ->title("Поставлено в очередь: {$count} товаров")
+                            ->body('Результаты появятся в колонке "Статус" через несколько минут.')
+                            ->success()
+                            ->send();
+                    }),
+
+                BulkAction::make('reset_seo')
+                    ->label('Сбросить индивидуальное SEO')
+                    ->icon('heroicon-o-trash')
+                    ->color('danger')
+                    ->requiresConfirmation()
+                    ->modalHeading('Удалить индивидуальное SEO?')
+                    ->modalDescription('Выбранные товары вернутся к автоматическому SEO на основе названия.')
                     ->action(function ($records) {
                         foreach ($records as $record) {
                             ProductSeoOverride::where('sku', $record->sku)->delete();
                         }
                     }),
-            ]);
-    }
-
-    public static function form(Schema $schema): Schema
-    {
-        return $schema
-            ->components([
-                Section::make('Данные товара')
-                    ->schema([
-                        TextInput::make('name')
-                            ->label('Название товара')
-                            ->disabled()
-                            ->dehydrated(false),
-
-                        TextInput::make('brand')
-                            ->label('Бренд')
-                            ->disabled()
-                            ->dehydrated(false)
-                            ->formatStateUsing(fn ($state) => $state === 'No brand' ? '—' : ($state ?? '—')),
-
-                        TextInput::make('sku')
-                            ->label('Артикул')
-                            ->disabled()
-                            ->dehydrated(false),
-
-                        TextInput::make('url_slug')
-                            ->label('URL Slug')
-                            ->disabled()
-                            ->dehydrated(false),
-                    ])
-                    ->columns(2)
-                    ->collapsed(),
-
-                Section::make('SEO')
-                    ->description('Не перезаписывается при импорте. Пустые поля — используется автоматическое значение.')
-                    ->relationship('seoOverride')
-                    ->schema([
-                        TextInput::make('seo_title')
-                            ->label('Meta Title')
-                            ->maxLength(255)
-                            ->placeholder(fn ($get) => 'Авто: ' . ($get('../../name') ?? 'название') . ' — NetBazar')
-                            ->helperText('Рекомендуется 50–70 символов.')
-                            ->columnSpan(2),
-
-                        Textarea::make('meta_description')
-                            ->label('Meta Description')
-                            ->maxLength(500)
-                            ->rows(3)
-                            ->helperText('Рекомендуется 120–160 символов.')
-                            ->columnSpan(2),
-
-                        TextInput::make('h1')
-                            ->label('SEO H1')
-                            ->maxLength(255)
-                            ->helperText('Пусто — используется исходное название товара.')
-                            ->columnSpan(2),
-
-                        Select::make('status')
-                            ->label('Статус')
-                            ->options([
-                                'draft'            => 'Черновик',
-                                'published'        => 'Опубликовано',
-                                'pending_approval' => 'Ожидает согласования',
-                            ])
-                            ->default('draft')
-                            ->columnSpan(1),
-                    ])
-                    ->columns(2),
             ]);
     }
 
