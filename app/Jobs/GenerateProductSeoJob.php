@@ -68,6 +68,7 @@ class GenerateProductSeoJob implements ShouldQueue
         try {
             $seoGen->generateForSku($this->sku, $effectiveOverwrite, $cancelCheck);
             $this->updateBatch('success');
+            $this->updateBatchCost();
         } catch (BatchCancelledException $e) {
             // Batch was cancelled mid-generation (detected before an API retry)
             Log::info("GenerateProductSeoJob: batch cancelled mid-generation for {$this->sku}");
@@ -108,6 +109,28 @@ class GenerateProductSeoJob implements ShouldQueue
             };
         } catch (\Throwable) {
             // Non-fatal: batch tracking failure must not stop generation
+        }
+    }
+
+    private function updateBatchCost(): void
+    {
+        if (!$this->batchId) {
+            return;
+        }
+        try {
+            $cost = \Illuminate\Support\Facades\DB::table('ai_usage_logs')
+                ->where('entity_type', 'product')
+                ->where('entity_id', $this->sku)
+                ->where('status', 'success')
+                ->where('created_at', '>=', now()->subMinutes(5))
+                ->orderByDesc('created_at')
+                ->value('cost_usd') ?? 0;
+            if ($cost > 0) {
+                SeoGenerationBatch::where('id', $this->batchId)
+                    ->increment('actual_cost_usd', (float) $cost);
+            }
+        } catch (\Throwable) {
+            // Non-fatal: cost tracking failure must not stop generation
         }
     }
 }

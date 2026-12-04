@@ -246,4 +246,47 @@ class ProductPageTest extends TestCase
         // Kaspi button must reappear
         $this->get(route('product.show', ['sku' => $sku]))->assertSee('Купить на Kaspi');
     }
+
+    // ─── D-1: editorial_description display priority ──────────────────────────
+
+    private function seedKaspiContent(string $sku, string $description): void
+    {
+        DB::table('kaspi_content')->insertOrIgnore([
+            'sku'               => $sku,
+            'url'               => 'https://kaspi.kz/shop/p/test-' . $sku,
+            'description'       => $description,
+            'attributes_json'   => '[]',
+            'photos_json'       => '[]',
+            'category_path_json' => '[]',
+            'breadcrumbs_json'  => '[]',
+            'status'            => 'ready',
+            'detail'            => '',
+        ]);
+    }
+
+    public function test_product_page_shows_kaspi_description_when_no_editorial(): void
+    {
+        $sku = 'DESC-KASPI-01';
+        $this->seedProduct($sku);
+        $this->seedKaspiContent($sku, 'Kaspi original description text');
+        // editorial_description is null by default
+
+        $resp = $this->get(route('product.show', ['sku' => $sku]))->assertOk();
+        $resp->assertSee('Kaspi original description text');
+    }
+
+    public function test_product_page_shows_editorial_description_over_kaspi(): void
+    {
+        $sku = 'DESC-EDITORIAL-01';
+        $this->seedProduct($sku);
+        $this->seedKaspiContent($sku, 'Kaspi original description text');
+        // editorial_description wins over kaspi_content.description
+        DB::table('products')->where('sku', $sku)->update([
+            'editorial_description' => 'Editorial AI description that should win',
+        ]);
+
+        $resp = $this->get(route('product.show', ['sku' => $sku]))->assertOk();
+        $resp->assertSee('Editorial AI description that should win');
+        $resp->assertDontSee('Kaspi original description text');
+    }
 }

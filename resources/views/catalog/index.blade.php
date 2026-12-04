@@ -8,8 +8,8 @@
 @section('title', $pageTitle . ' — NetBazar')
 @section('meta_description', $catalogDescription)
 
-@if(!empty($q))
-{{-- Search results pages are unique content but not meaningful for crawling --}}
+@if(!empty($q) || (!empty($categoryId) && $selectedCategory !== null))
+{{-- Search results and unresolved ?category=ID pages should not be indexed --}}
 @section('meta_robots', '<meta name="robots" content="noindex, follow">')
 @endif
 

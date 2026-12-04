@@ -190,15 +190,34 @@ class SitemapTest extends TestCase
         $this->assertStringNotContainsString('/product/inactive-slug', $body);
     }
 
-    public function test_products_have_lastmod_in_yyyy_mm_dd_format(): void
+    public function test_product_sitemap_lastmod_from_seo_approved_at(): void
     {
         $this->seedProduct('DATED', 'dated-product', importedAt: '2026-08-15 09:30:00');
+        // lastmod is taken from product_seo_overrides.approved_at, not from last_imported_at
+        DB::table('product_seo_overrides')->insertOrIgnore([
+            'sku'         => 'DATED',
+            'status'      => 'published',
+            'approved_at' => '2026-08-15 09:30:00',
+            'created_at'  => now(),
+            'updated_at'  => now(),
+        ]);
 
         $body = $this->get('/sitemap-products-1.xml')->assertOk()->getContent();
 
-        // Must have Y-m-d date, not datetime or current date
+        // Must have Y-m-d date from approved_at, not datetime or import timestamp
         $this->assertStringContainsString('<lastmod>2026-08-15</lastmod>', $body);
         $this->assertStringNotContainsString('09:30', $body); // no time component
+    }
+
+    public function test_product_sitemap_no_lastmod_without_published_seo(): void
+    {
+        $this->seedProduct('NO-SEO', 'no-seo-product', importedAt: '2026-08-15 09:30:00');
+        // No product_seo_overrides row — lastmod must be omitted entirely
+
+        $body = $this->get('/sitemap-products-1.xml')->assertOk()->getContent();
+
+        $this->assertStringContainsString('/product/no-seo-product', $body);
+        $this->assertStringNotContainsString('<lastmod>', $body);
     }
 
     public function test_empty_catalog_returns_valid_empty_urlset(): void
@@ -349,6 +368,15 @@ class SitemapTest extends TestCase
         $body = $this->get('/robots.txt')->assertOk()->getContent();
         $this->assertStringContainsString('User-agent: *', $body);
         $this->assertStringContainsString('Disallow:', $body);
+    }
+
+    public function test_robots_txt_disallows_admin_and_api(): void
+    {
+        $body = $this->get('/robots.txt')->assertOk()->getContent();
+        $this->assertStringContainsString('Disallow: /admin', $body);
+        $this->assertStringContainsString('Disallow: /api', $body);
+        $this->assertStringContainsString('Disallow: /cart', $body);
+        $this->assertStringContainsString('Disallow: /checkout', $body);
     }
 
     public function test_robots_txt_sitemap_url_uses_configured_domain(): void

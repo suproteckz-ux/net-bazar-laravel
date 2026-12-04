@@ -85,13 +85,16 @@
     ];
     $pos = 3;
     foreach ($kaspiCrumbs as $crumb) {
+        // Only canonical /catalog/{slug} URLs belong in structured data.
+        // Non-canonical /catalog?category=ID URLs are kept in HTML nav only.
+        if (empty($crumb->url_slug)) {
+            continue;
+        }
         $bcItems[] = [
             '@type'    => 'ListItem',
             'position' => $pos++,
             'name'     => $crumb->name,
-            'item'     => !empty($crumb->url_slug)
-                ? $siteUrl . '/catalog/' . $crumb->url_slug
-                : $siteUrl . '/catalog?category=' . $crumb->id,
+            'item'     => $siteUrl . '/catalog/' . $crumb->url_slug,
         ];
     }
     $bcItems[] = ['@type' => 'ListItem', 'position' => $pos, 'name' => $product->name, 'item' => $canonicalUrl];
@@ -277,15 +280,23 @@
     </div>
 
     {{-- ═══ Lower section: description + full specs ═══ --}}
-    @if($product->kaspi_description || count($attributes) > 0)
+    @php
+        // editorial_description (AI-authored, published via SEO module) takes priority
+        // over kaspi_description (raw feed text). Falls back to kaspi_description when
+        // no editorial content has been published yet.
+        $visibleDescription = !empty($product->editorial_description)
+            ? $product->editorial_description
+            : $product->kaspi_description;
+    @endphp
+    @if($visibleDescription || count($attributes) > 0)
         <div class="nb-pdp__lower">
 
             {{-- Description --}}
             <div>
-                @if($product->kaspi_description)
+                @if($visibleDescription)
                     <h2 class="nb-h2" id="description">Описание</h2>
                     <div class="nb-h2-rule"></div>
-                    <p class="nb-body">{{ $product->kaspi_description }}</p>
+                    <p class="nb-body">{{ $visibleDescription }}</p>
                 @endif
 
                 {{-- Full specifications --}}

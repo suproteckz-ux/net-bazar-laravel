@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
  * Generates XML sitemaps with 24-hour file-cache.
  *
  * No Redis or cron required — works on shared hosting (Hoster.kz / Plesk).
- * Run `php artisan cache:clear` to force refresh after bulk catalog changes.
+ * Call SitemapController::forgetProductCache() to force refresh after bulk catalog changes.
  *
  * Domain: config('netbazar.contact.site_url')
  * To switch domain: update that config key only — all sitemap URLs and robots.txt follow.
@@ -29,6 +29,8 @@ class SitemapController extends Controller
     {
         $xml = Cache::remember($this->cacheKey('index'), self::CACHE_TTL, function () {
             $base   = $this->base();
+            // productChunks() is called here (no separate cache) so the index
+            // always captures the current chunk count atomically in one closure.
             $chunks = $this->productChunks();
 
             $sitemaps = [
@@ -121,6 +123,8 @@ class SitemapController extends Controller
     /** GET /sitemap-products-{page}.xml — Products chunk */
     public function products(int $page): Response
     {
+        // Fresh COUNT on every request — no separate cache — so requesting a newly
+        // created chunk file succeeds even before the index cache is refreshed.
         $chunks = $this->productChunks();
 
         if ($page < 1 || $page > $chunks) {
@@ -131,20 +135,32 @@ class SitemapController extends Controller
             $base   = $this->base();
             $offset = ($page - 1) * self::PRODUCTS_PER_FILE;
 
-            $rows = DB::table('products')
-                ->where('present', 1)
-                ->whereNotNull('url_slug')
-                ->orderBy('last_imported_at', 'desc')
-                ->orderBy('sku')
-                ->select(['url_slug', 'last_imported_at'])
+            // ORDER BY sku provides a stable alphabetic ordering: a product always
+            // appears in the same chunk file regardless of import timing.
+            // lastmod = seo.approved_at (when published SEO content was last updated)
+            // — omitted for products that have no published SEO override yet, which
+            //   is more honest than reporting the hourly import timestamp.
+            $rows = DB::table('products as p')
+                ->leftJoin('product_seo_overrides as pso', function ($join) {
+                    $join->on('pso.sku', '=', 'p.sku')
+                         ->where('pso.status', '=', 'published');
+                })
+                ->where('p.present', 1)
+                ->whereNotNull('p.url_slug')
+                ->orderBy('p.sku')
+                ->select(['p.url_slug', 'pso.approved_at as page_lastmod'])
                 ->limit(self::PRODUCTS_PER_FILE)
                 ->offset($offset)
                 ->get();
 
-            $urls = $rows->map(fn($p) => [
-                'loc'     => $base . '/product/' . $p->url_slug,
-                'lastmod' => $this->toDate($p->last_imported_at),
-            ])->all();
+            $urls = $rows->map(function ($p) use ($base) {
+                $entry = ['loc' => $base . '/product/' . $p->url_slug];
+                $date  = $this->toDate($p->page_lastmod);
+                if ($date !== null) {
+                    $entry['lastmod'] = $date;
+                }
+                return $entry;
+            })->all();
 
             return $this->renderUrlset($urls);
         });
@@ -155,8 +171,36 @@ class SitemapController extends Controller
     /** GET /robots.txt — Dynamic robots with correct Sitemap domain */
     public function robots(): Response
     {
-        $content = "User-agent: *\nDisallow:\n\nSitemap: " . $this->base() . "/sitemap.xml\n";
+        $content = "User-agent: *\n"
+            . "Disallow: /admin\n"
+            . "Disallow: /api\n"
+            . "Disallow: /cart\n"
+            . "Disallow: /checkout\n"
+            . "\nSitemap: " . $this->base() . "/sitemap.xml\n";
         return response($content, 200, ['Content-Type' => 'text/plain; charset=utf-8']);
+    }
+
+    // ── Cache invalidation ────────────────────────────────────────────────────
+
+    /**
+     * Forget the sitemap index and all product sub-sitemap caches.
+     * Call this after any bulk catalog change (import, SEO publish) so the next
+     * sitemap request serves fresh data without waiting for the 24-h TTL.
+     */
+    public static function forgetProductCache(): void
+    {
+        $host   = parse_url(rtrim(config('netbazar.contact.site_url'), '/'), PHP_URL_HOST) ?? 'default';
+        $prefix = 'sitemap.' . $host . ':';
+
+        // Compute current chunk count to know how many keys to clear.
+        $count  = DB::table('products')->where('present', 1)->whereNotNull('url_slug')->count();
+        $chunks = max(1, (int) ceil($count / self::PRODUCTS_PER_FILE));
+
+        Cache::forget($prefix . 'index');
+        // Clear N+1 to cover the case where count just crossed a 500-multiple boundary.
+        for ($i = 1; $i <= $chunks + 1; $i++) {
+            Cache::forget($prefix . 'products:' . $i);
+        }
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -177,16 +221,17 @@ class SitemapController extends Controller
         return 'sitemap.' . $host . ':' . $suffix;
     }
 
-    /** Number of product sitemap files needed (always ≥ 1). */
+    /**
+     * Number of product sitemap files needed (always ≥ 1).
+     * No separate cache — callers that need stability wrap in their own Cache::remember.
+     */
     private function productChunks(): int
     {
-        return Cache::remember($this->cacheKey('product_chunks'), self::CACHE_TTL, function () {
-            $count = DB::table('products')
-                ->where('present', 1)
-                ->whereNotNull('url_slug')
-                ->count();
-            return max(1, (int) ceil($count / self::PRODUCTS_PER_FILE));
-        });
+        $count = DB::table('products')
+            ->where('present', 1)
+            ->whereNotNull('url_slug')
+            ->count();
+        return max(1, (int) ceil($count / self::PRODUCTS_PER_FILE));
     }
 
     /** Format a MySQL timestamp to ISO-8601 date (Y-m-d). Null-safe. */

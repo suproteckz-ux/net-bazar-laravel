@@ -100,9 +100,17 @@ class ListSeoProducts extends ListRecords
                         GenerateProductSeoJob::dispatch($sku, $overwritePublished, $batch->id);
                     }
 
+                    $autoPublish = false;
+                    try {
+                        $autoPublish = (bool) \App\Models\SeoAiSetting::current()->auto_publish_on_success;
+                    } catch (\Throwable) {}
+                    $modeNote = $autoPublish
+                        ? ' Автопубликация включена.'
+                        : ' Результаты сохраняются как черновики.';
+
                     Notification::make()
                         ->title('Генерация запущена: ' . count($skus) . ' товаров')
-                        ->body("Охват: {$scopeLabel}. Задание #{$batch->id}. Результаты появятся по мере выполнения очереди.")
+                        ->body("Охват: {$scopeLabel}. Задание #{$batch->id}.{$modeNote} Результаты появятся по мере выполнения очереди.")
                         ->success()
                         ->send();
                 }),

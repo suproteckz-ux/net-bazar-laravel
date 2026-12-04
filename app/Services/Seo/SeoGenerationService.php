@@ -450,6 +450,10 @@ class SeoGenerationService
             }
         });
 
+        // Invalidate sitemap caches so the newly published product's lastmod
+        // appears in the sitemap on the next request without waiting 24 h.
+        \App\Http\Controllers\SitemapController::forgetProductCache();
+
         return $override->fresh();
     }
 

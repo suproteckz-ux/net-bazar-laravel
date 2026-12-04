@@ -4,6 +4,27 @@
 
 @section('meta_description', 'Купить ' . mb_strtolower($categoryName) . ' в Алматы и с доставкой по Казахстану. Широкий выбор, лучшие цены — NetBazar.')
 
+@if(!empty(request()->query('q')))
+@section('meta_robots', '<meta name="robots" content="noindex, follow">')
+@endif
+
+@php
+    $siteUrl      = rtrim(config('netbazar.contact.site_url'), '/');
+    $currentUrl   = $siteUrl . request()->getPathInfo();
+    $breadcrumbJson = json_encode([
+        '@context' => 'https://schema.org',
+        '@type'    => 'BreadcrumbList',
+        'itemListElement' => [
+            ['@type' => 'ListItem', 'position' => 1, 'name' => 'Главная',  'item' => $siteUrl . '/'],
+            ['@type' => 'ListItem', 'position' => 2, 'name' => 'Каталог',  'item' => $siteUrl . '/catalog'],
+            ['@type' => 'ListItem', 'position' => 3, 'name' => $categoryName, 'item' => $currentUrl],
+        ],
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+@endphp
+@push('meta_head')
+<script type="application/ld+json">{!! $breadcrumbJson !!}</script>
+@endpush
+
 @section('content')
 <div class="nb-page">
 

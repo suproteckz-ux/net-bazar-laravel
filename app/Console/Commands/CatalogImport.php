@@ -112,6 +112,10 @@ class CatalogImport extends Command
                 $this->call('netbazar:generate-url-slugs');
             }
 
+            // Invalidate sitemap product caches so the next sitemap request reflects
+            // the freshly imported catalog without waiting for the 24-h TTL.
+            \App\Http\Controllers\SitemapController::forgetProductCache();
+
             return 0;
         } catch (\Throwable $e) {
             $msg = 'Import failed: ' . $e->getMessage();
