@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Exceptions\BatchCancelledException;
 use App\Models\ProductSeoOverride;
 use App\Models\SeoGenerationBatch;
 use App\Services\Seo\SeoGenerationService;
@@ -52,9 +53,19 @@ class GenerateProductSeoJob implements ShouldQueue
         $effectiveOverwrite = $this->overwritePublished
             || ($existing?->status === 'published' && !$existing->isComplete());
 
+        // Build a cancel check closure that queries the batch status before each API call
+        $batchId = $this->batchId;
+        $cancelCheck = $batchId
+            ? fn() => SeoGenerationBatch::where('id', $batchId)->value('status') === 'cancelled'
+            : null;
+
         try {
-            $seoGen->generateForSku($this->sku, $effectiveOverwrite);
+            $seoGen->generateForSku($this->sku, $effectiveOverwrite, $cancelCheck);
             $this->updateBatch('success');
+        } catch (BatchCancelledException $e) {
+            // Batch was cancelled mid-generation (detected before an API retry)
+            Log::info("GenerateProductSeoJob: batch cancelled mid-generation for {$this->sku}");
+            $this->updateBatch('skipped');
         } catch (\Throwable $e) {
             Log::error("GenerateProductSeoJob failed: {$this->sku}", ['error' => $e->getMessage()]);
             $this->updateBatch('error');

@@ -2,9 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Exceptions\BatchCancelledException;
 use App\Jobs\GenerateProductSeoJob;
 use App\Models\AiUsageLog;
 use App\Models\ProductSeoOverride;
+use App\Models\SeoAiSetting;
 use App\Models\SeoGenerationBatch;
 use App\Services\Seo\MockSeoAiProvider;
 use App\Services\Seo\SeoAiProvider;
@@ -317,8 +319,10 @@ class MassGenerationTest extends TestCase
         ]);
 
         $row = DB::table('kaspi_category_overrides')->where('category_id', '999901')->first();
-        $this->assertNotEmpty($row->seo_title);
-        $this->assertNotEmpty($row->h1);
+        // generateForCategory writes to DRAFT columns, not live
+        $this->assertNotEmpty($row->draft_seo_title);
+        $this->assertNotEmpty($row->draft_h1);
+        $this->assertNull($row->seo_title, 'Live seo_title must stay NULL until publishCategoryDraft() is called');
     }
 
     public function test_generate_for_category_throws_for_unknown_id(): void
@@ -393,7 +397,7 @@ class MassGenerationTest extends TestCase
         $this->seedProduct('BLOCK01');
 
         $provider = new class implements SeoAiProvider {
-            public function generateProductSeo(array $productData): array
+            public function generateProductSeo(array $productData, ?\Closure $cancelCheck = null): array
             {
                 return [
                     'seo_title'             => 'Test product title',
@@ -422,7 +426,7 @@ class MassGenerationTest extends TestCase
         $this->seedProduct('NONBLOCK01');
 
         $provider = new class implements SeoAiProvider {
-            public function generateProductSeo(array $productData): array
+            public function generateProductSeo(array $productData, ?\Closure $cancelCheck = null): array
             {
                 return [
                     'seo_title'             => 'Test title',
@@ -445,7 +449,7 @@ class MassGenerationTest extends TestCase
         $this->assertFalse((bool) $override->has_blocking_warnings);
     }
 
-    public function test_generate_for_page_updates_seo_page_settings(): void
+    public function test_generate_for_page_saves_to_draft_not_live(): void
     {
         DB::table('seo_page_settings')->updateOrInsert(
             ['page_key' => 'home'],
@@ -456,8 +460,9 @@ class MassGenerationTest extends TestCase
         $this->seoService()->generateForPage('home');
 
         $page = DB::table('seo_page_settings')->where('page_key', 'home')->first();
-        $this->assertNotEmpty($page->seo_title);
-        $this->assertNotSame('Old title', $page->seo_title);
+        // generateForPage writes to DRAFT columns, not live
+        $this->assertNotEmpty($page->draft_seo_title);
+        $this->assertEquals('Old title', $page->seo_title, 'Live seo_title must stay unchanged until publishPageDraft() is called');
     }
 
     public function test_generate_for_page_throws_for_unknown_key(): void
@@ -482,5 +487,166 @@ class MassGenerationTest extends TestCase
 
         $cost = AiUsageLog::todayCostUsd();
         $this->assertGreaterThan(0.0, $cost, 'Reservation < 10 min old must count toward budget');
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // NB-SEO-05.2 regression tests
+    // ─────────────────────────────────────────────────────────────────
+
+    public function test_publish_category_draft_copies_to_live_and_clears_draft(): void
+    {
+        DB::table('kaspi_categories')->insertOrIgnore([
+            'id'        => '999902',
+            'name'      => 'Категория публикации',
+            'path'      => 'Тест / Категория публикации',
+            'source_id' => 'src-999902',
+        ]);
+
+        $this->seoService()->generateForCategory('999902');
+
+        $before = DB::table('kaspi_category_overrides')->where('category_id', '999902')->first();
+        $this->assertNotEmpty($before->draft_seo_title, 'Draft must exist after generation');
+        $this->assertNull($before->seo_title, 'Live must be NULL before publish');
+
+        $this->seoService()->publishCategoryDraft('999902');
+
+        $after = DB::table('kaspi_category_overrides')->where('category_id', '999902')->first();
+        $this->assertNotEmpty($after->seo_title, 'Live seo_title must be populated after publish');
+        $this->assertNull($after->draft_seo_title, 'Draft must be cleared after publish');
+    }
+
+    public function test_publish_page_draft_copies_to_live_and_clears_draft(): void
+    {
+        DB::table('seo_page_settings')->updateOrInsert(
+            ['page_key' => 'about'],
+            ['seo_title' => 'Old about title', 'meta_description' => null, 'h1' => null,
+             'intro_text' => null, 'created_at' => now(), 'updated_at' => now()]
+        );
+
+        $this->seoService()->generateForPage('about');
+
+        $before = DB::table('seo_page_settings')->where('page_key', 'about')->first();
+        $this->assertNotEmpty($before->draft_seo_title, 'Draft must exist after generation');
+        $this->assertEquals('Old about title', $before->seo_title, 'Live must stay unchanged before publish');
+
+        $this->seoService()->publishPageDraft('about');
+
+        $after = DB::table('seo_page_settings')->where('page_key', 'about')->first();
+        $this->assertNotEmpty($after->seo_title, 'Live seo_title must be populated after publish');
+        $this->assertNotEquals('Old about title', $after->seo_title, 'Live must reflect AI draft after publish');
+        $this->assertNull($after->draft_seo_title, 'Draft must be cleared after publish');
+    }
+
+    public function test_batch_cancelled_mid_generation_propagates_as_skipped(): void
+    {
+        $this->seedProduct('MIDCANCEL01');
+
+        $batch = SeoGenerationBatch::create([
+            'type'        => 'product',
+            'status'      => 'running',
+            'total_items' => 1,
+        ]);
+
+        // Provider that simulates cancel check firing
+        $provider = new class implements SeoAiProvider {
+            public function generateProductSeo(array $productData, ?\Closure $cancelCheck = null): array
+            {
+                if ($cancelCheck && ($cancelCheck)()) {
+                    throw new \App\Exceptions\BatchCancelledException('Batch отменён');
+                }
+                return [
+                    'seo_title' => 'x', 'meta_description' => 'x', 'h1' => 'x',
+                    'editorial_description' => 'x', 'primary_keyword' => 'x',
+                    'secondary_keywords' => [], 'search_intent' => 'commercial',
+                    'warnings' => [], 'missing_information' => [],
+                ];
+            }
+            public function generateCategorySeo(array $categoryData): array { return []; }
+        };
+
+        // Cancel the batch so the check fires
+        $batch->update(['status' => 'cancelled']);
+
+        $job = new GenerateProductSeoJob('MIDCANCEL01', false, $batch->id);
+        $job->handle(new SeoGenerationService($provider));
+
+        // Job catches BatchCancelledException and increments skipped
+        $this->assertEquals(1, $batch->fresh()->skipped_count);
+        $this->assertNull(ProductSeoOverride::find('MIDCANCEL01'), 'No override created when cancelled');
+    }
+
+    public function test_auto_publish_enabled_publishes_non_blocking_override(): void
+    {
+        $this->seedProduct('AUTOPUB01');
+
+        // Enable auto-publish in settings
+        if (DB::getSchemaBuilder()->hasTable('seo_ai_settings')) {
+            \App\Models\SeoAiSetting::current()->update(['auto_publish_on_success' => true]);
+        }
+
+        $provider = new class implements SeoAiProvider {
+            public function generateProductSeo(array $productData, ?\Closure $cancelCheck = null): array
+            {
+                return [
+                    'seo_title'             => 'Auto publish title',
+                    'meta_description'      => 'Auto publish meta description long enough',
+                    'h1'                    => 'Auto publish H1',
+                    'editorial_description' => 'Auto publish description',
+                    'primary_keyword'       => 'auto',
+                    'secondary_keywords'    => [],
+                    'search_intent'         => 'commercial',
+                    'warnings'              => [],
+                    'missing_information'   => [],
+                ];
+            }
+            public function generateCategorySeo(array $categoryData): array { return []; }
+        };
+
+        $svc = new SeoGenerationService($provider);
+        $svc->generateForSku('AUTOPUB01');
+
+        $override = ProductSeoOverride::find('AUTOPUB01');
+        $this->assertNotNull($override);
+        $this->assertEquals('published', $override->status, 'Non-blocking SEO with auto-publish enabled should be published immediately');
+    }
+
+    public function test_auto_publish_does_not_publish_when_blocking_warnings(): void
+    {
+        $this->seedProduct('AUTOSKIP01');
+
+        if (DB::getSchemaBuilder()->hasTable('seo_ai_settings')) {
+            \App\Models\SeoAiSetting::current()->update(['auto_publish_on_success' => true]);
+        }
+
+        $provider = new class implements SeoAiProvider {
+            public function generateProductSeo(array $productData, ?\Closure $cancelCheck = null): array
+            {
+                return [
+                    'seo_title'             => 'Skip publish title',
+                    'meta_description'      => 'Skip publish meta description long enough',
+                    'h1'                    => 'Skip publish H1',
+                    'editorial_description' => 'Skip publish description',
+                    'primary_keyword'       => 'skip',
+                    'secondary_keywords'    => [],
+                    'search_intent'         => 'commercial',
+                    'warnings'              => ['Противоречие: данные не совпадают'],
+                    'missing_information'   => [],
+                ];
+            }
+            public function generateCategorySeo(array $categoryData): array { return []; }
+        };
+
+        $svc = new SeoGenerationService($provider);
+        $svc->generateForSku('AUTOSKIP01');
+
+        $override = ProductSeoOverride::find('AUTOSKIP01');
+        $this->assertNotNull($override);
+        $this->assertNotEquals('published', $override->status, 'Blocking warnings must prevent auto-publish');
+        $this->assertTrue((bool) $override->has_blocking_warnings);
+    }
+
+    public function test_queue_retry_after_config_default_is_420(): void
+    {
+        $this->assertEquals(420, config('queue.connections.database.retry_after'));
     }
 }

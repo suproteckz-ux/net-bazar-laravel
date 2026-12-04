@@ -5,6 +5,7 @@ namespace App\Filament\Resources;
 use App\Filament\Resources\CategoryResource\Pages;
 use App\Models\KaspiCategory;
 use Filament\Actions\EditAction;
+use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Resources\Resource;
@@ -12,6 +13,7 @@ use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Tables;
 use Filament\Tables\Table;
+use Illuminate\Support\HtmlString;
 
 class CategoryResource extends Resource
 {
@@ -120,6 +122,43 @@ class CategoryResource extends Resource
                         ->maxLength(10000),
                 ])
                 ->columns(1),
+
+            Section::make('AI Черновик SEO')
+                ->description('Последний черновик, сгенерированный AI. Нажмите «Опубликовать черновик SEO» в заголовке, чтобы применить на сайт.')
+                ->schema([
+                    Placeholder::make('draft_notice')
+                        ->label('')
+                        ->content(fn ($record) => !empty($record?->override?->draft_seo_title)
+                            ? new HtmlString('<span class="text-sm text-amber-600 dark:text-amber-400 font-medium">⚠ Есть неопубликованный черновик — проверьте поля ниже и опубликуйте.</span>')
+                            : new HtmlString('<span class="text-sm text-gray-400">Черновик отсутствует. Нажмите «Сгенерировать SEO» для создания.</span>')
+                        )
+                        ->columnSpanFull(),
+                    TextInput::make('draft_seo_title')
+                        ->label('Черновик: Title')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->placeholder('—'),
+                    TextInput::make('draft_meta_description')
+                        ->label('Черновик: Meta description')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->placeholder('—'),
+                    TextInput::make('draft_h1')
+                        ->label('Черновик: H1')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->placeholder('—'),
+                    Textarea::make('draft_seo_text')
+                        ->label('Черновик: SEO-текст')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->rows(4)
+                        ->placeholder('—')
+                        ->columnSpanFull(),
+                ])
+                ->columns(1)
+                ->collapsed()
+                ->collapsible(),
         ]);
     }
 

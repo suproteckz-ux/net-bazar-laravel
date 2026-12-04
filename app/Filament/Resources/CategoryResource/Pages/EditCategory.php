@@ -13,30 +13,28 @@ class EditCategory extends EditRecord
 {
     protected static string $resource = CategoryResource::class;
 
-    /**
-     * Merge override fields into form data before the form is populated.
-     * The $data array starts with KaspiCategory attributes (id, name, path, …).
-     */
     protected function mutateFormDataBeforeFill(array $data): array
     {
         $override = KaspiCategoryOverride::find($data['id']);
 
         if ($override) {
-            $data['display_name']     = $override->display_name;
-            $data['display_order']    = $override->display_order;
-            $data['seo_title']        = $override->seo_title;
-            $data['meta_description'] = $override->meta_description;
-            $data['h1']               = $override->h1;
-            $data['seo_text']         = $override->seo_text;
-            $data['custom_image']     = $override->custom_image;
+            $data['display_name']         = $override->display_name;
+            $data['display_order']        = $override->display_order;
+            $data['seo_title']            = $override->seo_title;
+            $data['meta_description']     = $override->meta_description;
+            $data['h1']                   = $override->h1;
+            $data['seo_text']             = $override->seo_text;
+            $data['custom_image']         = $override->custom_image;
+            // Draft fields (read-only display only)
+            $data['draft_seo_title']        = $override->draft_seo_title;
+            $data['draft_meta_description'] = $override->draft_meta_description;
+            $data['draft_h1']               = $override->draft_h1;
+            $data['draft_seo_text']         = $override->draft_seo_text;
         }
 
         return $data;
     }
 
-    /**
-     * Write only to kaspi_category_overrides. Never update kaspi_categories.
-     */
     protected function handleRecordUpdate(
         \Illuminate\Database\Eloquent\Model $record,
         array $data
@@ -68,15 +66,15 @@ class EditCategory extends EditRecord
                 ->color('primary')
                 ->requiresConfirmation()
                 ->modalHeading('Сгенерировать SEO для категории?')
-                ->modalDescription('AI создаст черновик SEO: заголовок, описание, H1 и текст для страницы категории. Результат появится в полях ниже — проверьте и сохраните.')
+                ->modalDescription('AI создаст черновик SEO. Текущее опубликованное SEO не изменится до нажатия «Опубликовать черновик».')
                 ->action(function () {
                     try {
                         $service = app(SeoGenerationService::class);
                         $service->generateForCategory($this->record->id);
                         $this->fillForm();
                         Notification::make()
-                            ->title('SEO сгенерировано')
-                            ->body('Черновик сохранён. Проверьте поля ниже и нажмите «Сохранить».')
+                            ->title('AI-черновик создан')
+                            ->body('Проверьте раздел «AI Черновик SEO» и нажмите «Опубликовать черновик SEO».')
                             ->success()
                             ->send();
                     } catch (\Throwable $e) {
@@ -87,6 +85,37 @@ class EditCategory extends EditRecord
                             ->send();
                     }
                 }),
+
+            Action::make('publish_draft')
+                ->label('Опубликовать черновик SEO')
+                ->icon('heroicon-o-cloud-arrow-up')
+                ->color('success')
+                ->requiresConfirmation()
+                ->modalHeading('Опубликовать AI-черновик SEO?')
+                ->modalDescription('Черновик заменит текущее SEO категории на сайте. Действие необратимо без повторной генерации.')
+                ->action(function () {
+                    try {
+                        $service = app(SeoGenerationService::class);
+                        $service->publishCategoryDraft($this->record->id);
+                        $this->fillForm();
+                        Notification::make()
+                            ->title('SEO категории опубликовано')
+                            ->body('Черновик применён к рабочим SEO-полям.')
+                            ->success()
+                            ->send();
+                    } catch (\Throwable $e) {
+                        Notification::make()
+                            ->title('Ошибка публикации')
+                            ->body($e->getMessage())
+                            ->danger()
+                            ->send();
+                    }
+                })
+                ->visible(fn () => !empty(
+                    \Illuminate\Support\Facades\DB::table('kaspi_category_overrides')
+                        ->where('category_id', $this->record->id)
+                        ->value('draft_seo_title')
+                )),
         ];
     }
 }

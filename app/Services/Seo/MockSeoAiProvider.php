@@ -25,7 +25,7 @@ class MockSeoAiProvider implements SeoAiProvider
         ];
     }
 
-    public function generateProductSeo(array $productData): array
+    public function generateProductSeo(array $productData, ?\Closure $cancelCheck = null): array
     {
         $name     = $productData['name'] ?? 'Товар';
         $brand    = ($productData['brand'] ?? null) && ($productData['brand'] !== 'No brand')

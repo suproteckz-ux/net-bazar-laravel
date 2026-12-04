@@ -22,7 +22,7 @@ class SeoGenerationService
      *
      * @throws \RuntimeException if generation fails
      */
-    public function generateForSku(string $sku, bool $overwritePublished = false): ProductSeoOverride
+    public function generateForSku(string $sku, bool $overwritePublished = false, ?\Closure $cancelCheck = null): ProductSeoOverride
     {
         // Prevent concurrent generation for the same SKU (e.g., manual + queued job racing)
         $skuLock = Cache::lock('seo-sku-' . $sku, 60);
@@ -30,13 +30,13 @@ class SeoGenerationService
             throw new \RuntimeException("Генерация SEO для {$sku} уже выполняется. Повторите позже.");
         }
         try {
-            return $this->doGenerateForSku($sku, $overwritePublished);
+            return $this->doGenerateForSku($sku, $overwritePublished, $cancelCheck);
         } finally {
             $skuLock->release();
         }
     }
 
-    private function doGenerateForSku(string $sku, bool $overwritePublished): ProductSeoOverride
+    private function doGenerateForSku(string $sku, bool $overwritePublished, ?\Closure $cancelCheck = null): ProductSeoOverride
     {
         // Check cost limits before generating
         $this->checkCostLimits();
@@ -109,7 +109,7 @@ class SeoGenerationService
             'attributes'           => $this->parseAttributes($product->attributes_json),
         ];
 
-        $result = $this->ai->generateProductSeo($productData);
+        $result = $this->ai->generateProductSeo($productData, $cancelCheck);
 
         $warnings         = (array) ($result['warnings'] ?? []);
         $missingInfo      = (array) ($result['missing_information'] ?? []);
@@ -150,6 +150,16 @@ class SeoGenerationService
             Log::warning("SEO generation: blocking warnings for {$sku}", $warnings);
         } elseif (!empty($warnings)) {
             Log::info("SEO generation warnings for {$sku}", $warnings);
+        }
+
+        // Auto-publish when enabled in settings and no blocking warnings
+        if (!$hasBlocking && $this->autoPublishEnabled()) {
+            try {
+                $this->publishSku($sku, 'auto');
+            } catch (\Throwable $e) {
+                Log::warning("Auto-publish failed for {$sku}", ['error' => $e->getMessage()]);
+                // Non-fatal: SEO was generated, auto-publish is best-effort
+            }
         }
 
         return $override->fresh();
@@ -215,16 +225,18 @@ class SeoGenerationService
 
         $result = $this->ai->generateCategorySeo($categoryData);
 
+        // Save to DRAFT columns — live SEO (seo_title, meta_description, h1, seo_text) is not
+        // touched until the owner explicitly publishes the draft via publishCategoryDraft().
         DB::table('kaspi_category_overrides')->updateOrInsert(
             ['category_id' => $categoryId],
             [
-                'seo_title'        => $result['seo_title'],
-                'meta_description' => $result['meta_description'],
-                'h1'               => $result['h1'],
-                'seo_text'         => $result['editorial_description'],
-                'seo_ai_generated' => true,
-                'seo_status'       => 'draft',
-                'updated_at'       => now(),
+                'draft_seo_title'        => $result['seo_title'],
+                'draft_meta_description' => $result['meta_description'],
+                'draft_h1'               => $result['h1'],
+                'draft_seo_text'         => $result['editorial_description'],
+                'seo_ai_generated'       => true,
+                'seo_status'             => 'draft',
+                'updated_at'             => now(),
             ]
         );
 
@@ -272,11 +284,12 @@ class SeoGenerationService
 
         $result = $this->ai->generateCategorySeo($pageData);
 
+        // Save to DRAFT columns — live SEO is not touched until owner publishes via publishPageDraft()
         $page->update([
-            'seo_title'        => $result['seo_title'],
-            'meta_description' => $result['meta_description'],
-            'h1'               => $result['h1'],
-            'intro_text'       => $result['editorial_description'] ?? null,
+            'draft_seo_title'        => $result['seo_title'],
+            'draft_meta_description' => $result['meta_description'],
+            'draft_h1'               => $result['h1'],
+            'draft_intro_text'       => $result['editorial_description'] ?? null,
         ]);
 
         if (!empty($result['warnings'])) {
@@ -284,6 +297,55 @@ class SeoGenerationService
         }
 
         return $result;
+    }
+
+    /**
+     * Copy AI draft SEO to live fields for a Kaspi category.
+     * This is the only path that makes AI-generated category SEO public.
+     */
+    public function publishCategoryDraft(string $categoryId): void
+    {
+        $override = DB::table('kaspi_category_overrides')->where('category_id', $categoryId)->first();
+        if (!$override || empty($override->draft_seo_title)) {
+            throw new \RuntimeException("Нет AI-черновика для категории {$categoryId}");
+        }
+
+        DB::table('kaspi_category_overrides')
+            ->where('category_id', $categoryId)
+            ->update([
+                'seo_title'              => $override->draft_seo_title,
+                'meta_description'       => $override->draft_meta_description,
+                'h1'                     => $override->draft_h1,
+                'seo_text'               => $override->draft_seo_text,
+                'draft_seo_title'        => null,
+                'draft_meta_description' => null,
+                'draft_h1'               => null,
+                'draft_seo_text'         => null,
+                'seo_status'             => 'published',
+                'updated_at'             => now(),
+            ]);
+    }
+
+    /**
+     * Copy AI draft SEO to live fields for a static page.
+     */
+    public function publishPageDraft(string $pageKey): void
+    {
+        $page = SeoPageSetting::find($pageKey);
+        if (!$page || empty($page->draft_seo_title)) {
+            throw new \RuntimeException("Нет AI-черновика для страницы {$pageKey}");
+        }
+
+        $page->update([
+            'seo_title'              => $page->draft_seo_title,
+            'meta_description'       => $page->draft_meta_description,
+            'h1'                     => $page->draft_h1,
+            'intro_text'             => $page->draft_intro_text,
+            'draft_seo_title'        => null,
+            'draft_meta_description' => null,
+            'draft_h1'               => null,
+            'draft_intro_text'       => null,
+        ]);
     }
 
     /**
@@ -377,6 +439,15 @@ class SeoGenerationService
         });
 
         return $override->fresh();
+    }
+
+    private function autoPublishEnabled(): bool
+    {
+        try {
+            return (bool) SeoAiSetting::current()->auto_publish_on_success;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     private function checkCostLimits(): void

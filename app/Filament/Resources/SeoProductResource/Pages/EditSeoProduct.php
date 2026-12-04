@@ -7,6 +7,7 @@ use App\Models\ProductSeoOverride;
 use App\Models\SeoRevision;
 use App\Services\Seo\SeoGenerationService;
 use Filament\Actions\Action;
+use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\EditRecord;
 use Filament\Support\Enums\Width;
@@ -65,13 +66,36 @@ class EditSeoProduct extends EditRecord
                 ->visible(fn () => $this->record->seoOverride?->status === 'draft'),
 
             Action::make('publish')
-                ->label('Опубликовать')
+                ->label(fn () => $this->record->seoOverride?->has_blocking_warnings ? '⚠ Опубликовать (есть предупреждения)' : 'Опубликовать')
                 ->icon('heroicon-o-globe-alt')
-                ->color('success')
+                ->color(fn () => $this->record->seoOverride?->has_blocking_warnings ? 'warning' : 'success')
                 ->requiresConfirmation()
-                ->modalHeading('Опубликовать SEO?')
-                ->modalDescription('SEO данные будут активны на сайте. Действие записывается в историю.')
-                ->action(function (SeoGenerationService $seoGen) {
+                ->modalHeading(fn () => $this->record->seoOverride?->has_blocking_warnings
+                    ? 'Публикация с блокирующими предупреждениями'
+                    : 'Опубликовать SEO?'
+                )
+                ->modalDescription(fn () => $this->record->seoOverride?->has_blocking_warnings
+                    ? 'AI обнаружил противоречия в данных товара. Опубликованное SEO может содержать неточности. Подтвердите публикацию явно.'
+                    : 'SEO данные будут активны на сайте. Действие записывается в историю.'
+                )
+                ->form(function () {
+                    // Explicit confirmation checkbox only when blocking warnings present
+                    if (!$this->record->seoOverride?->has_blocking_warnings) {
+                        return [];
+                    }
+                    return [
+                        Toggle::make('confirmed')
+                            ->label('Я проверил(а) данные товара и подтверждаю публикацию несмотря на обнаруженные противоречия')
+                            ->required()
+                            ->accepted()
+                            ->validationMessages(['accepted' => 'Необходимо подтвердить публикацию.']),
+                    ];
+                })
+                ->action(function (array $data, SeoGenerationService $seoGen) {
+                    if ($this->record->seoOverride?->has_blocking_warnings && empty($data['confirmed'])) {
+                        Notification::make()->title('Требуется подтверждение')->warning()->send();
+                        return;
+                    }
                     try {
                         $seoGen->publishSku($this->record->sku, auth()->user()?->email);
                         Notification::make()->title('SEO опубликовано')->success()->send();

@@ -2,6 +2,7 @@
 
 namespace App\Services\Seo;
 
+use App\Exceptions\BatchCancelledException;
 use App\Models\AiUsageLog;
 use App\Models\SeoAiSetting;
 use Illuminate\Http\Client\RequestException;
@@ -72,11 +73,11 @@ class OpenAiSeoProvider implements SeoAiProvider
         $this->temperature = 0.3;
     }
 
-    public function generateProductSeo(array $productData): array
+    public function generateProductSeo(array $productData, ?\Closure $cancelCheck = null): array
     {
-        $prompt     = $this->buildProductPrompt($productData);
-        $systemMsg  = $this->customProductPrompt ?? $this->defaultProductSystemPrompt();
-        return $this->callApi($prompt, $systemMsg, 'product', $productData['sku'] ?? null, $productData);
+        $prompt    = $this->buildProductPrompt($productData);
+        $systemMsg = $this->customProductPrompt ?? $this->defaultProductSystemPrompt();
+        return $this->callApi($prompt, $systemMsg, 'product', $productData['sku'] ?? null, $productData, $cancelCheck);
     }
 
     public function generateCategorySeo(array $categoryData): array
@@ -90,7 +91,7 @@ class OpenAiSeoProvider implements SeoAiProvider
     // Core API call with retry, budget reservation, error handling
     // ─────────────────────────────────────────────────────────────────
 
-    private function callApi(string $prompt, string $systemMsg, string $entityType, ?string $entityId, array $data): array
+    private function callApi(string $prompt, string $systemMsg, string $entityType, ?string $entityId, array $data, ?\Closure $cancelCheck = null): array
     {
         if (empty($this->apiKey)) {
             throw new \RuntimeException('OpenAI API Key не задан. Введите ключ в «Настройки AI».');
@@ -106,6 +107,12 @@ class OpenAiSeoProvider implements SeoAiProvider
         $startTime        = microtime(true);
 
         while ($attempt <= $this->retries) {
+            // Check for batch cancellation before each API attempt (including retries after 429)
+            if ($cancelCheck && ($cancelCheck)()) {
+                $this->resolveReservation($reservationId, 0, 0, 'error', 'Batch cancelled');
+                throw new BatchCancelledException('Batch отменён во время генерации');
+            }
+
             try {
                 $response = Http::withToken($this->apiKey)
                     ->timeout($this->timeout)

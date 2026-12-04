@@ -23,7 +23,16 @@ class KaspiCategoryOverride extends Model
         'custom_image',
         'seo_ai_generated',
         'seo_status',
+        'draft_seo_title',
+        'draft_meta_description',
+        'draft_h1',
+        'draft_seo_text',
     ];
+
+    public function hasDraft(): bool
+    {
+        return !empty($this->draft_seo_title);
+    }
 
     public function category(): BelongsTo
     {

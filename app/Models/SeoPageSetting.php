@@ -17,5 +17,14 @@ class SeoPageSetting extends Model
         'meta_description',
         'h1',
         'intro_text',
+        'draft_seo_title',
+        'draft_meta_description',
+        'draft_h1',
+        'draft_intro_text',
     ];
+
+    public function hasDraft(): bool
+    {
+        return !empty($this->draft_seo_title);
+    }
 }

@@ -5,7 +5,9 @@ namespace App\Filament\Resources\SeoProductResource\Pages;
 use App\Filament\Resources\SeoProductResource;
 use App\Jobs\GenerateProductSeoJob;
 use App\Models\AiUsageLog;
+use App\Models\ProductSeoOverride;
 use App\Models\SeoGenerationBatch;
+use App\Services\Seo\SeoGenerationService;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Select;
@@ -24,10 +26,10 @@ class ListSeoProducts extends ListRecords
 
     protected function getHeaderActions(): array
     {
-        // Counts are computed once per page load (admin-only, low traffic — acceptable)
         $counts = $this->scopeCounts();
 
         return [
+            // ── Mass generation ───────────────────────────────────────────────
             Action::make('mass_generate')
                 ->label('Массовая генерация')
                 ->icon('heroicon-o-sparkles')
@@ -58,7 +60,7 @@ class ListSeoProducts extends ListRecords
                         )),
                 ])
                 ->modalHeading('Запустить массовую генерацию SEO')
-                ->modalDescription('Задания будут поставлены в очередь и выполняться постепенно. Каждый результат сохраняется как черновик.')
+                ->modalDescription('Задания поставятся в очередь. Результаты сохраняются как черновики (или публикуются автоматически при включённом режиме).')
                 ->modalSubmitActionLabel('Запустить')
                 ->action(function (array $data) {
                     $scope              = $data['scope'] ?? 'missing';
@@ -69,7 +71,6 @@ class ListSeoProducts extends ListRecords
                     if ($skus->isEmpty()) {
                         Notification::make()
                             ->title('Нет товаров для генерации')
-                            ->body('По выбранному критерию нет товаров.')
                             ->warning()
                             ->send();
                         return;
@@ -101,8 +102,95 @@ class ListSeoProducts extends ListRecords
 
                     Notification::make()
                         ->title('Генерация запущена: ' . count($skus) . ' товаров')
-                        ->body("Охват: {$scopeLabel}. Задание #{$batch->id} создано. Результаты появятся в колонке «SEO» по мере выполнения очереди.")
+                        ->body("Охват: {$scopeLabel}. Задание #{$batch->id}. Результаты появятся по мере выполнения очереди.")
                         ->success()
+                        ->send();
+                }),
+
+            // ── Approve ALL passing (no blocking warnings) across all pages ──
+            Action::make('approve_all_clean')
+                ->label('Одобрить все проверенные')
+                ->icon('heroicon-o-check-badge')
+                ->color('info')
+                ->requiresConfirmation()
+                ->modalHeading('Одобрить все чистые черновики?')
+                ->modalDescription('Все черновики без блокирующих предупреждений перейдут в статус «Согласовано». Товары с противоречиями остаются черновиками.')
+                ->action(function () {
+                    $count = ProductSeoOverride::where('status', 'draft')
+                        ->where(fn ($q) => $q->whereNull('has_blocking_warnings')->orWhere('has_blocking_warnings', false))
+                        ->update([
+                            'status'      => 'approved',
+                            'approved_by' => auth()->user()?->email ?? 'auto',
+                            'approved_at' => now(),
+                        ]);
+
+                    $blocking = ProductSeoOverride::where('status', 'draft')
+                        ->where('has_blocking_warnings', true)
+                        ->count();
+
+                    $body = "Согласовано: {$count} товаров.";
+                    if ($blocking) {
+                        $body .= " Пропущено с блокирующими предупреждениями: {$blocking}.";
+                    }
+
+                    Notification::make()
+                        ->title('Массовое согласование выполнено')
+                        ->body($body)
+                        ->success()
+                        ->send();
+                }),
+
+            // ── Publish ALL approved (no blocking warnings) across all pages ─
+            Action::make('publish_all_approved')
+                ->label('Опубликовать все одобренные')
+                ->icon('heroicon-o-globe-alt')
+                ->color('success')
+                ->requiresConfirmation()
+                ->modalHeading('Опубликовать все одобренные?')
+                ->modalDescription('Товары со статусом «Согласовано» или «Черновик» без блокирующих предупреждений будут опубликованы. Товары с противоречиями исключаются автоматически.')
+                ->action(function () {
+                    $seoGen = app(SeoGenerationService::class);
+
+                    $overrides = ProductSeoOverride::whereIn('status', ['approved', 'draft'])
+                        ->where(fn ($q) => $q->whereNull('has_blocking_warnings')->orWhere('has_blocking_warnings', false))
+                        ->get(['sku', 'seo_title', 'meta_description', 'h1', 'status']);
+
+                    $published = 0;
+                    $skipped   = 0;
+                    $errors    = [];
+
+                    foreach ($overrides as $override) {
+                        if (!$override->isPartial()) {
+                            $skipped++;
+                            continue;
+                        }
+                        try {
+                            $seoGen->publishSku($override->sku, auth()->user()?->email ?? 'auto');
+                            $published++;
+                        } catch (\Throwable $e) {
+                            $errors[] = $override->sku;
+                        }
+                    }
+
+                    $blocked = ProductSeoOverride::whereIn('status', ['approved', 'draft'])
+                        ->where('has_blocking_warnings', true)
+                        ->count();
+
+                    $body = "Опубликовано: {$published}.";
+                    if ($blocked) {
+                        $body .= " Исключено (противоречия): {$blocked}.";
+                    }
+                    if ($skipped) {
+                        $body .= " Пропущено (нет данных): {$skipped}.";
+                    }
+                    if ($errors) {
+                        $body .= ' Ошибки: ' . implode(', ', array_slice($errors, 0, 5));
+                    }
+
+                    Notification::make()
+                        ->title($errors ? 'Публикация завершена с ошибками' : 'Массовая публикация выполнена')
+                        ->body($body)
+                        ->color($errors ? 'warning' : 'success')
                         ->send();
                 }),
         ];

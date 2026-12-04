@@ -43,6 +43,7 @@ class SeoAiSettings extends Page
     public int     $batchSize             = 25;
     public string  $systemPromptProduct   = '';
     public string  $systemPromptCategory  = '';
+    public bool    $autoPublishOnSuccess  = false;
 
     public function getTitle(): string
     {
@@ -73,6 +74,7 @@ class SeoAiSettings extends Page
         $this->batchSize             = $s->batch_size;
         $this->systemPromptProduct   = $s->system_prompt_product ?? '';
         $this->systemPromptCategory  = $s->system_prompt_category ?? '';
+        $this->autoPublishOnSuccess  = (bool) ($s->auto_publish_on_success ?? false);
     }
 
     private function getSetting(): ?SeoAiSetting
@@ -215,6 +217,16 @@ class SeoAiSettings extends Page
                 ])
                 ->columns(3),
 
+            Section::make('Режим публикации')
+                ->description('Управляет поведением после успешной генерации SEO товара.')
+                ->schema([
+                    Toggle::make('autoPublishOnSuccess')
+                        ->label('Автопубликация при успешной генерации')
+                        ->helperText('Когда включено: AI-черновик без блокирующих предупреждений публикуется автоматически. Товары с противоречиями остаются черновиками. Включайте только после проверки контрольной выборки.')
+                        ->default($this->autoPublishOnSuccess),
+                ])
+                ->columns(1),
+
             Section::make('Статистика расходов')
                 ->schema([
                     Grid::make(4)->schema([
@@ -306,6 +318,7 @@ class SeoAiSettings extends Page
         $s->batch_size            = $this->batchSize;
         $s->system_prompt_product  = trim($this->systemPromptProduct) ?: null;
         $s->system_prompt_category = trim($this->systemPromptCategory) ?: null;
+        $s->auto_publish_on_success = $this->autoPublishOnSuccess;
 
         if (!empty($this->apiKeyInput)) {
             $s->api_key = $this->apiKeyInput;

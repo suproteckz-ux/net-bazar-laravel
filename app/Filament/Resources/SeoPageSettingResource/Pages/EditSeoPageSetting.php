@@ -24,15 +24,15 @@ class EditSeoPageSetting extends EditRecord
                 ->color('primary')
                 ->requiresConfirmation()
                 ->modalHeading('Сгенерировать SEO для страницы?')
-                ->modalDescription('AI создаст черновик SEO: заголовок, описание, H1 и вводный текст. Результат сохранится и появится в полях ниже — проверьте и при необходимости отредактируйте.')
+                ->modalDescription('AI создаст черновик. Текущее SEO страницы не изменится до нажатия «Опубликовать черновик».')
                 ->action(function () {
                     try {
                         $service = app(SeoGenerationService::class);
                         $service->generateForPage($this->record->page_key);
                         $this->fillForm();
                         Notification::make()
-                            ->title('SEO страницы сгенерировано')
-                            ->body('Данные сохранены. Проверьте поля ниже — при необходимости отредактируйте и сохраните.')
+                            ->title('AI-черновик создан')
+                            ->body('Проверьте раздел «AI Черновик SEO» и нажмите «Опубликовать черновик».')
                             ->success()
                             ->send();
                     } catch (\Throwable $e) {
@@ -43,6 +43,32 @@ class EditSeoPageSetting extends EditRecord
                             ->send();
                     }
                 }),
+
+            Action::make('publish_draft')
+                ->label('Опубликовать черновик SEO')
+                ->icon('heroicon-o-cloud-arrow-up')
+                ->color('success')
+                ->requiresConfirmation()
+                ->modalHeading('Опубликовать черновик SEO страницы?')
+                ->modalDescription('Черновик заменит текущее SEO на сайте. Текущие значения будут перезаписаны.')
+                ->action(function () {
+                    try {
+                        $service = app(SeoGenerationService::class);
+                        $service->publishPageDraft($this->record->page_key);
+                        $this->fillForm();
+                        Notification::make()
+                            ->title('SEO страницы опубликовано')
+                            ->success()
+                            ->send();
+                    } catch (\Throwable $e) {
+                        Notification::make()
+                            ->title('Ошибка публикации')
+                            ->body($e->getMessage())
+                            ->danger()
+                            ->send();
+                    }
+                })
+                ->visible(fn () => !empty($this->record->draft_seo_title)),
         ];
     }
 
