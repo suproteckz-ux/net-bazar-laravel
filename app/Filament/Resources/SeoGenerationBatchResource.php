@@ -36,6 +36,7 @@ class SeoGenerationBatchResource extends Resource
                     ->formatStateUsing(fn ($state) => match($state) {
                         'pending'   => 'Ожидание',
                         'running'   => 'Выполняется',
+                        'paused'    => 'Пауза (пилот)',
                         'completed' => 'Завершено',
                         'failed'    => 'Ошибка',
                         'cancelled' => 'Отменено',
@@ -43,7 +44,7 @@ class SeoGenerationBatchResource extends Resource
                     })
                     ->colors([
                         'info'    => 'pending',
-                        'warning' => 'running',
+                        'warning' => ['running', 'paused'],
                         'success' => 'completed',
                         'danger'  => ['failed', 'cancelled'],
                     ]),
@@ -69,7 +70,8 @@ class SeoGenerationBatchResource extends Resource
                         $pct  = $record->total_items > 0
                             ? (int) round($done / $record->total_items * 100)
                             : 0;
-                        return "{$done}/{$record->total_items} ({$pct}%)";
+                        $pilot = $record->pilot_limit ? " / пилот {$record->pilot_limit}" : '';
+                        return "{$done}/{$record->total_items} ({$pct}%){$pilot}";
                     }),
 
                 Tables\Columns\TextColumn::make('success_count')
@@ -111,12 +113,35 @@ class SeoGenerationBatchResource extends Resource
             ])
             ->defaultSort('id', 'desc')
             ->actions([
-                Tables\Actions\Action::make('cancel')
+                // Set a pilot limit — batch pauses after N successes for quality review
+                Action::make('set_pilot')
+                    ->label('Пилот: 10 товаров')
+                    ->icon('heroicon-o-beaker')
+                    ->color('info')
+                    ->requiresConfirmation()
+                    ->modalHeading('Включить пилотный режим (10 товаров)?')
+                    ->modalDescription('Задание обработает 10 товаров и автоматически встанет на паузу для проверки качества. Затем нажмите «Возобновить» чтобы продолжить с оставшимися.')
+                    ->visible(fn ($record) => in_array($record->status, ['pending', 'running']) && !$record->pilot_limit)
+                    ->action(fn ($record) => $record->update(['pilot_limit' => 10, 'status' => 'running'])),
+
+                // Resume a paused batch — clears pilot limit and resumes processing
+                Action::make('resume')
+                    ->label('Возобновить')
+                    ->icon('heroicon-o-play')
+                    ->color('success')
+                    ->requiresConfirmation()
+                    ->modalHeading('Возобновить обработку?')
+                    ->modalDescription('Пилотный лимит будет снят. Убедитесь, что в настройках AI включена автопубликация (если нужна). Задание продолжит обработку оставшихся товаров.')
+                    ->visible(fn ($record) => $record->status === 'paused')
+                    ->action(fn ($record) => $record->update(['status' => 'running', 'pilot_limit' => null])),
+
+                // Cancel a running or pending batch
+                Action::make('cancel')
                     ->label('Отменить')
                     ->icon('heroicon-o-x-circle')
                     ->color('danger')
                     ->requiresConfirmation()
-                    ->visible(fn ($record) => in_array($record->status, ['pending', 'running']))
+                    ->visible(fn ($record) => in_array($record->status, ['pending', 'running', 'paused']))
                     ->action(fn ($record) => $record->update([
                         'status'       => 'cancelled',
                         'completed_at' => now(),

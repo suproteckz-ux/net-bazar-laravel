@@ -71,6 +71,7 @@ class EditCategory extends EditRecord
                     try {
                         $service = app(SeoGenerationService::class);
                         $service->generateForCategory($this->record->id);
+                        $this->record->refresh();
                         $this->fillForm();
                         Notification::make()
                             ->title('AI-черновик создан')
@@ -97,6 +98,7 @@ class EditCategory extends EditRecord
                     try {
                         $service = app(SeoGenerationService::class);
                         $service->publishCategoryDraft($this->record->id);
+                        $this->record->refresh();
                         $this->fillForm();
                         Notification::make()
                             ->title('SEO категории опубликовано')

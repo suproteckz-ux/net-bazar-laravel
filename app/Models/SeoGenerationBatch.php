@@ -10,7 +10,7 @@ class SeoGenerationBatch extends Model
 
     protected $fillable = [
         'type', 'status',
-        'total_items', 'success_count', 'error_count', 'skipped_count',
+        'total_items', 'pilot_limit', 'success_count', 'error_count', 'skipped_count',
         'estimated_cost_usd', 'actual_cost_usd',
         'filter_description', 'started_by',
         'started_at', 'completed_at',
@@ -26,6 +26,7 @@ class SeoGenerationBatch extends Model
     public function incrementSuccess(): void
     {
         static::where('id', $this->id)->increment('success_count');
+        $this->checkPilotLimit();
         $this->checkCompletion();
     }
 
@@ -55,6 +56,7 @@ class SeoGenerationBatch extends Model
         return match($this->status) {
             'pending'   => 'Ожидание',
             'running'   => 'Выполняется',
+            'paused'    => 'Пауза (пилот)',
             'completed' => 'Завершено',
             'failed'    => 'Ошибка',
             'cancelled' => 'Отменено',
@@ -62,9 +64,25 @@ class SeoGenerationBatch extends Model
         };
     }
 
+    // After each success, check if the pilot_limit was reached and pause the batch.
+    private function checkPilotLimit(): void
+    {
+        $fresh = static::find($this->id);
+        if (!$fresh || $fresh->status !== 'running') {
+            return;
+        }
+        $limit = (int) ($fresh->pilot_limit ?? 0);
+        if ($limit > 0 && $fresh->success_count >= $limit) {
+            static::where('id', $this->id)->update([
+                'status' => 'paused',
+            ]);
+        }
+    }
+
     private function checkCompletion(): void
     {
         $fresh = static::find($this->id);
+        // Only auto-complete running batches (not paused, cancelled, etc.)
         if (!$fresh || $fresh->status !== 'running') {
             return;
         }

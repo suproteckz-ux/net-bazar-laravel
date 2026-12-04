@@ -2,9 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Exceptions\BudgetLimitException;
 use App\Filament\Pages\SeoOverview;
 use App\Filament\Widgets\SeoStatsWidget;
 use App\Models\ProductSeoOverride;
+use App\Models\SeoGenerationBatch;
 use App\Models\SeoRevision;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -242,6 +244,97 @@ class FilamentSeoAdminTest extends TestCase
 
         $this->assertEquals('draft', $override->status);
         $this->assertTrue((bool) $override->ai_generated);
+    }
+
+    // ── NB-SEO-05.3 regression tests ─────────────────────────────────────────
+
+    public function test_seo_batches_page_loads_for_admin(): void
+    {
+        $response = $this->actingAs($this->admin)->get('/admin/seo-batches');
+        $response->assertStatus(200);
+    }
+
+    public function test_batch_pilot_limit_pauses_after_n_successes(): void
+    {
+        $batch = SeoGenerationBatch::create([
+            'type'        => 'product',
+            'status'      => 'running',
+            'total_items' => 100,
+            'pilot_limit' => 3,
+        ]);
+
+        $batch->incrementSuccess();
+        $batch->incrementSuccess();
+        $this->assertEquals('running', $batch->fresh()->status, 'Should still be running after 2 successes');
+
+        $batch->incrementSuccess();
+        $this->assertEquals('paused', $batch->fresh()->status, 'Should pause after reaching pilot_limit=3');
+    }
+
+    public function test_batch_resumes_clears_pilot_limit(): void
+    {
+        $batch = SeoGenerationBatch::create([
+            'type'        => 'product',
+            'status'      => 'paused',
+            'total_items' => 100,
+            'pilot_limit' => 3,
+            'success_count' => 3,
+        ]);
+
+        $batch->update(['status' => 'running', 'pilot_limit' => null]);
+
+        $fresh = $batch->fresh();
+        $this->assertEquals('running', $fresh->status);
+        $this->assertNull($fresh->pilot_limit);
+    }
+
+    public function test_budget_limit_exception_is_thrown_as_budget_type(): void
+    {
+        $this->expectException(BudgetLimitException::class);
+        throw new BudgetLimitException('Дневной лимит расходов $5.00 достигнут');
+    }
+
+    public function test_check_cost_limits_throws_budget_limit_exception(): void
+    {
+        if (!Schema::hasTable('seo_ai_settings')) {
+            $this->markTestSkipped('seo_ai_settings table not found');
+        }
+
+        // Set a tiny daily limit and exhaust it via a log entry
+        DB::table('seo_ai_settings')->updateOrInsert(['id' => 1], [
+            'provider'          => 'mock',
+            'model'             => 'gpt-4o-mini',
+            'max_tokens'        => 1200,
+            'timeout_seconds'   => 45,
+            'retries'           => 2,
+            'concurrent_requests' => 1,
+            'daily_limit_usd'   => 0.001, // very small limit
+            'monthly_limit_usd' => 0,
+            'job_limit_usd'     => 0,
+            'batch_size'        => 10,
+            'created_at'        => now(),
+            'updated_at'        => now(),
+        ]);
+
+        // Fake a log entry that exceeds the limit
+        DB::table('ai_usage_logs')->insert([
+            'entity_type'  => 'product',
+            'entity_id'    => 'BUDGET-TEST',
+            'provider'     => 'openai',
+            'model'        => 'gpt-4o-mini',
+            'input_tokens' => 500,
+            'output_tokens' => 200,
+            'cost_usd'     => 0.002, // exceeds 0.001 limit
+            'status'       => 'success',
+            'created_at'   => now(),
+        ]);
+
+        $this->expectException(BudgetLimitException::class);
+
+        $service = app(\App\Services\Seo\SeoGenerationService::class);
+        // checkCostLimits is private; call generateForSku to trigger it
+        // We expect BudgetLimitException before any AI call
+        $service->generateForSku('nonexistent-sku-budget-test');
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

@@ -2,6 +2,7 @@
 
 namespace App\Services\Seo;
 
+use App\Exceptions\BudgetLimitException;
 use App\Models\AiUsageLog;
 use App\Models\ProductSeoOverride;
 use App\Models\SeoAiSetting;
@@ -270,16 +271,27 @@ class SeoGenerationService
             'delivery' => 'Доставка и оплата NetBazar',
         ];
 
-        $productCount = in_array($pageKey, ['home', 'catalog'])
-            ? DB::table('products')->where('present', 1)->count()
-            : null;
+        // For home/catalog: pass actual top product categories so the AI describes
+        // real assortment. Never pass product count — it changes constantly.
+        $topCategories = [];
+        if (in_array($pageKey, ['home', 'catalog'])) {
+            $topCategories = DB::table('product_kaspi_categories as pkc')
+                ->join('kaspi_categories as kc', 'kc.id', '=', 'pkc.category_id')
+                ->join('products as p', 'p.sku', '=', 'pkc.sku')
+                ->where('p.present', 1)
+                ->groupBy('kc.id', 'kc.name')
+                ->orderByRaw('COUNT(*) DESC')
+                ->limit(10)
+                ->pluck('kc.name')
+                ->toArray();
+        }
 
         $pageData = [
             'id'              => 'page-' . $pageKey,
             'name'            => $pageNames[$pageKey] ?? $pageKey,
             'path'            => $pageNames[$pageKey] ?? $pageKey,
-            'product_count'   => $productCount,
-            'sample_products' => [],
+            'product_count'   => null,
+            'sample_products' => $topCategories,
         ];
 
         $result = $this->ai->generateCategorySeo($pageData);
@@ -465,7 +477,7 @@ class SeoGenerationService
             if ((float) $s->daily_limit_usd > 0) {
                 $todayCost = AiUsageLog::todayCostUsd();
                 if ($todayCost >= (float) $s->daily_limit_usd) {
-                    throw new \RuntimeException(
+                    throw new BudgetLimitException(
                         "Дневной лимит расходов \${$s->daily_limit_usd} достигнут (потрачено \$" . number_format($todayCost, 4) . ').'
                     );
                 }
@@ -474,12 +486,12 @@ class SeoGenerationService
             if ((float) $s->monthly_limit_usd > 0) {
                 $monthCost = AiUsageLog::monthCostUsd();
                 if ($monthCost >= (float) $s->monthly_limit_usd) {
-                    throw new \RuntimeException(
+                    throw new BudgetLimitException(
                         "Месячный лимит расходов \${$s->monthly_limit_usd} достигнут."
                     );
                 }
             }
-        } catch (\RuntimeException $e) {
+        } catch (BudgetLimitException $e) {
             throw $e;
         } catch (\Throwable) {
             // If limit check fails (table doesn't exist yet), allow generation

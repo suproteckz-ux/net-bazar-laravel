@@ -3,6 +3,7 @@
 namespace App\Services\Seo;
 
 use App\Exceptions\BatchCancelledException;
+use App\Exceptions\BudgetLimitException;
 use App\Models\AiUsageLog;
 use App\Models\SeoAiSetting;
 use Illuminate\Http\Client\RequestException;
@@ -232,7 +233,7 @@ class OpenAiSeoProvider implements SeoAiProvider
             if ($this->dailyLimit > 0) {
                 $today = AiUsageLog::todayCostUsd();
                 if ($today + $estimatedCost > $this->dailyLimit) {
-                    throw new \RuntimeException(
+                    throw new BudgetLimitException(
                         "Дневной лимит расходов \${$this->dailyLimit} достигнут (потрачено \$" . number_format($today, 4) . ').'
                     );
                 }
@@ -240,7 +241,7 @@ class OpenAiSeoProvider implements SeoAiProvider
             if ($this->monthlyLimit > 0) {
                 $month = AiUsageLog::monthCostUsd();
                 if ($month + $estimatedCost > $this->monthlyLimit) {
-                    throw new \RuntimeException(
+                    throw new BudgetLimitException(
                         "Месячный лимит расходов \${$this->monthlyLimit} достигнут."
                     );
                 }
@@ -357,14 +358,16 @@ PROMPT;
 
 ТРЕБОВАНИЯ К ПОЛЯМ:
 - seo_title: 50–70 символов, "Купить [категория] в Алматы — NetBazar" или вариация
-- meta_description: 120–160 символов, что можно найти в категории + количество товаров (если передано) + призыв
-- h1: 30–60 символов, понятный заголовок категории
-- editorial_description: 80–200 слов — для чего нужны товары этой категории, на что обращать внимание при выборе, кому подойдёт
-- primary_keyword: главный запрос для этой категории
+- meta_description: 120–160 символов, что найдёт покупатель + призыв; НЕ указывай конкретное количество товаров — эта цифра меняется и устаревает
+- h1: 30–60 символов, понятный заголовок категории или страницы
+- editorial_description: 80–200 слов — для чего нужны товары, на что обращать внимание при выборе; только из переданных данных, без домыслов
+- primary_keyword: главный запрос для этой категории или страницы
 - secondary_keywords: 2–4 дополнительных запроса
 - search_intent: "commercial"
 - warnings: предупреждения если данных недостаточно
 - missing_information: пустой массив если всё есть
+
+ЗАПРЕЩЕНО: указывать конкретные числа товаров ("более 2000", "свыше 500"), выдумывать ассортимент которого нет, добавлять шаблонные рекламные фразы.
 PROMPT;
     }
 

@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Exceptions\BatchCancelledException;
+use App\Exceptions\BudgetLimitException;
 use App\Models\ProductSeoOverride;
 use App\Models\SeoGenerationBatch;
 use App\Services\Seo\SeoGenerationService;
@@ -29,11 +30,16 @@ class GenerateProductSeoJob implements ShouldQueue
 
     public function handle(SeoGenerationService $seoGen): void
     {
-        // Check for batch cancellation before doing any work
+        // Check for batch cancellation / pause before doing any work
         if ($this->batchId) {
             $batchStatus = SeoGenerationBatch::where('id', $this->batchId)->value('status');
             if ($batchStatus === 'cancelled') {
                 $this->updateBatch('skipped');
+                return;
+            }
+            if ($batchStatus === 'paused') {
+                // Pilot limit reached — release back to queue; check again when batch is resumed
+                $this->release(300);
                 return;
             }
         }
@@ -66,6 +72,13 @@ class GenerateProductSeoJob implements ShouldQueue
             // Batch was cancelled mid-generation (detected before an API retry)
             Log::info("GenerateProductSeoJob: batch cancelled mid-generation for {$this->sku}");
             $this->updateBatch('skipped');
+        } catch (BudgetLimitException $e) {
+            // Daily spend limit reached — delete this attempt and re-queue at next day start.
+            // Stagger re-schedule by 1–60 min after midnight to avoid a thundering herd.
+            Log::info("GenerateProductSeoJob: budget limit hit for {$this->sku}, re-queuing for tomorrow");
+            $this->delete();
+            static::dispatch($this->sku, $this->overwritePublished, $this->batchId)
+                ->delay(now()->addDay()->startOfDay()->addMinutes(rand(1, 60)));
         } catch (\Throwable $e) {
             Log::error("GenerateProductSeoJob failed: {$this->sku}", ['error' => $e->getMessage()]);
             $this->updateBatch('error');

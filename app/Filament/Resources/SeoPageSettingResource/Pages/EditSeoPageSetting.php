@@ -29,6 +29,7 @@ class EditSeoPageSetting extends EditRecord
                     try {
                         $service = app(SeoGenerationService::class);
                         $service->generateForPage($this->record->page_key);
+                        $this->record = $this->record->fresh() ?? $this->record;
                         $this->fillForm();
                         Notification::make()
                             ->title('AI-черновик создан')
@@ -55,6 +56,7 @@ class EditSeoPageSetting extends EditRecord
                     try {
                         $service = app(SeoGenerationService::class);
                         $service->publishPageDraft($this->record->page_key);
+                        $this->record = $this->record->fresh() ?? $this->record;
                         $this->fillForm();
                         Notification::make()
                             ->title('SEO страницы опубликовано')
