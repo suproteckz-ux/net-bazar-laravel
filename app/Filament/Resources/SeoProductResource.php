@@ -261,99 +261,107 @@ class SeoProductResource extends Resource
     {
         return $table
             ->columns([
-                Tables\Columns\TextColumn::make('sku')
-                    ->label('Артикул')
+                // Primary: product name + sku as subtitle, present indicator colour
+                Tables\Columns\TextColumn::make('name')
+                    ->label('Товар')
                     ->searchable()
                     ->sortable()
-                    ->copyable(),
+                    ->tooltip(fn ($record) => $record->name)
+                    ->limit(48)
+                    ->description(fn ($record) => $record->sku)
+                    ->color(fn ($record) => $record->present ? null : 'gray'),
 
-                Tables\Columns\TextColumn::make('name')
-                    ->label('Название')
-                    ->searchable()
+                // Compact fill indicators — icon per SEO field
+                Tables\Columns\IconColumn::make('has_title')
+                    ->label('T')
+                    ->getStateUsing(fn ($record) => !empty($record->seoOverride?->seo_title))
+                    ->boolean()
+                    ->trueColor('success')
+                    ->falseColor('gray')
+                    ->trueIcon('heroicon-m-check')
+                    ->falseIcon('heroicon-m-minus'),
+
+                Tables\Columns\IconColumn::make('has_desc')
+                    ->label('D')
+                    ->getStateUsing(fn ($record) => !empty($record->seoOverride?->meta_description))
+                    ->boolean()
+                    ->trueColor('success')
+                    ->falseColor('gray')
+                    ->trueIcon('heroicon-m-check')
+                    ->falseIcon('heroicon-m-minus'),
+
+                Tables\Columns\IconColumn::make('has_h1')
+                    ->label('H1')
+                    ->getStateUsing(fn ($record) => !empty($record->seoOverride?->h1))
+                    ->boolean()
+                    ->trueColor('success')
+                    ->falseColor('gray')
+                    ->trueIcon('heroicon-m-check')
+                    ->falseIcon('heroicon-m-minus'),
+
+                Tables\Columns\IconColumn::make('has_editorial')
+                    ->label('Ред.')
+                    ->getStateUsing(fn ($record) => !empty($record->editorial_description))
+                    ->boolean()
+                    ->trueColor('info')
+                    ->falseColor('gray')
+                    ->trueIcon('heroicon-m-document-text')
+                    ->falseIcon('heroicon-m-minus'),
+
+                // Combined workflow status badge
+                Tables\Columns\BadgeColumn::make('seo_workflow')
+                    ->label('SEO')
+                    ->getStateUsing(function ($record) {
+                        $o = $record->seoOverride;
+                        if (!$o) return 'auto';
+                        return match($o->status) {
+                            'published'        => 'published',
+                            'pending_approval' => 'pending',
+                            'approved'         => 'approved',
+                            default            => 'draft',
+                        };
+                    })
+                    ->colors([
+                        'success' => 'published',
+                        'warning' => 'pending',
+                        'info'    => 'approved',
+                        'gray'    => ['auto', 'draft'],
+                    ])
+                    ->formatStateUsing(fn ($state) => match($state) {
+                        'published' => 'Опубл.',
+                        'pending'   => 'На согл.',
+                        'approved'  => 'Согл.',
+                        'draft'     => 'Черновик',
+                        default     => 'Авто',
+                    }),
+
+                // ── Toggleable detail columns (hidden by default) ──────────────
+                Tables\Columns\TextColumn::make('seoOverride.seo_title')
+                    ->label('Meta Title')
+                    ->limit(55)
+                    ->placeholder('авто')
+                    ->tooltip(fn ($record) => $record->seoOverride?->seo_title)
+                    ->toggleable(isToggledHiddenByDefault: true),
+
+                Tables\Columns\TextColumn::make('seoOverride.meta_description')
+                    ->label('Meta Description')
+                    ->limit(60)
+                    ->placeholder('авто')
+                    ->tooltip(fn ($record) => $record->seoOverride?->meta_description)
+                    ->toggleable(isToggledHiddenByDefault: true),
+
+                Tables\Columns\TextColumn::make('seoOverride.h1')
+                    ->label('H1 текст')
                     ->limit(45)
-                    ->tooltip(fn ($record) => $record->name),
+                    ->placeholder('авто')
+                    ->toggleable(isToggledHiddenByDefault: true),
 
                 Tables\Columns\TextColumn::make('brand')
                     ->label('Бренд')
                     ->searchable()
                     ->limit(20)
-                    ->formatStateUsing(fn ($state) => $state === 'No brand' ? '—' : ($state ?? '—')),
-
-                Tables\Columns\IconColumn::make('present')
-                    ->label('Акт.')
-                    ->boolean()
-                    ->trueColor('success')
-                    ->falseColor('danger'),
-
-                Tables\Columns\TextColumn::make('seoOverride.seo_title')
-                    ->label('Meta Title')
-                    ->limit(40)
-                    ->placeholder('авто')
-                    ->tooltip(fn ($record) => $record->seoOverride?->seo_title),
-
-                Tables\Columns\TextColumn::make('seoOverride.meta_description')
-                    ->label('Meta Description')
-                    ->limit(50)
-                    ->placeholder('авто')
-                    ->tooltip(fn ($record) => $record->seoOverride?->meta_description),
-
-                Tables\Columns\TextColumn::make('seoOverride.h1')
-                    ->label('H1')
-                    ->limit(35)
-                    ->placeholder('авто'),
-
-                Tables\Columns\IconColumn::make('has_editorial_desc')
-                    ->label('Описание')
-                    ->getStateUsing(fn ($record) => !empty($record->editorial_description))
-                    ->boolean()
-                    ->trueColor('success')
-                    ->falseIcon('heroicon-o-minus')
-                    ->trueIcon('heroicon-o-check'),
-
-                Tables\Columns\BadgeColumn::make('seo_status')
-                    ->label('Заполненность')
-                    ->getStateUsing(function ($record) {
-                        $o = $record->seoOverride;
-                        if (!$o) {
-                            return 'fallback';
-                        }
-                        if ($o->isComplete()) {
-                            return 'complete';
-                        }
-                        if ($o->isPartial()) {
-                            return 'partial';
-                        }
-                        return 'fallback';
-                    })
-                    ->colors([
-                        'success' => 'complete',
-                        'warning' => 'partial',
-                        'gray'    => 'fallback',
-                    ])
-                    ->formatStateUsing(fn ($state) => match($state) {
-                        'complete' => 'Готово',
-                        'partial'  => 'Частично',
-                        default    => 'Авто',
-                    }),
-
-                Tables\Columns\TextColumn::make('seoOverride.status')
-                    ->label('Статус')
-                    ->placeholder('—')
-                    ->badge()
-                    ->color(fn ($state) => match($state) {
-                        'published'        => 'success',
-                        'pending_approval' => 'warning',
-                        'approved'         => 'info',
-                        'draft'            => 'gray',
-                        default            => 'gray',
-                    })
-                    ->formatStateUsing(fn ($state) => match($state) {
-                        'published'        => 'Опубл.',
-                        'draft'            => 'Черновик',
-                        'pending_approval' => 'На согл.',
-                        'approved'         => 'Согл.',
-                        default            => '—',
-                    }),
+                    ->formatStateUsing(fn ($state) => $state === 'No brand' ? '—' : ($state ?? '—'))
+                    ->toggleable(isToggledHiddenByDefault: true),
 
                 Tables\Columns\IconColumn::make('seoOverride.ai_generated')
                     ->label('AI')
@@ -361,15 +369,19 @@ class SeoProductResource extends Resource
                     ->trueColor('primary')
                     ->trueIcon('heroicon-o-sparkles')
                     ->falseIcon('heroicon-o-minus')
-                    ->placeholder('—'),
+                    ->placeholder('—')
+                    ->toggleable(isToggledHiddenByDefault: true),
 
                 Tables\Columns\TextColumn::make('seoOverride.updated_at')
                     ->label('Изменено')
                     ->dateTime('d.m.y H:i')
                     ->placeholder('—')
-                    ->sortable(),
+                    ->sortable()
+                    ->toggleable(isToggledHiddenByDefault: true),
             ])
             ->defaultSort('name')
+            ->paginationPageOptions([10, 25, 50, 100])
+            ->defaultPaginationPageOption(25)
             ->filters([
                 SelectFilter::make('present')
                     ->label('Активность')

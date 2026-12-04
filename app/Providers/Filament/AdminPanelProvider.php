@@ -28,6 +28,7 @@ class AdminPanelProvider extends PanelProvider
             ->default()
             ->id('admin')
             ->path('admin')
+            ->bootUsing(fn () => app()->setLocale('ru'))
             ->login()
             ->colors([
                 'primary' => Color::Amber,

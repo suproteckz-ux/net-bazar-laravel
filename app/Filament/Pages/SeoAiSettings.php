@@ -52,22 +52,35 @@ class SeoAiSettings extends Page
 
     public function mount(): void
     {
-        $s = SeoAiSetting::current();
-        $this->provider           = $s->provider;
-        $this->model              = $s->model;
-        $this->maxTokens          = $s->max_tokens;
-        $this->timeoutSeconds     = $s->timeout_seconds;
-        $this->retries            = $s->retries;
-        $this->concurrentRequests = $s->concurrent_requests;
-        $this->dailyLimitUsd      = (float) $s->daily_limit_usd;
-        $this->monthlyLimitUsd    = (float) $s->monthly_limit_usd;
-        $this->jobLimitUsd        = (float) $s->job_limit_usd;
-        $this->batchSize          = $s->batch_size;
+        try {
+            $s = SeoAiSetting::current();
+            $this->provider           = $s->provider;
+            $this->model              = $s->model;
+            $this->maxTokens          = $s->max_tokens;
+            $this->timeoutSeconds     = $s->timeout_seconds;
+            $this->retries            = $s->retries;
+            $this->concurrentRequests = $s->concurrent_requests;
+            $this->dailyLimitUsd      = (float) $s->daily_limit_usd;
+            $this->monthlyLimitUsd    = (float) $s->monthly_limit_usd;
+            $this->jobLimitUsd        = (float) $s->job_limit_usd;
+            $this->batchSize          = $s->batch_size;
+        } catch (\Throwable) {
+            // Table may not exist yet — keep property defaults; settings become writable after migration
+        }
+    }
+
+    private function getSetting(): ?SeoAiSetting
+    {
+        try {
+            return SeoAiSetting::current();
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     public function content(Schema $schema): Schema
     {
-        $s = SeoAiSetting::current();
+        $s = $this->getSetting();
 
         return $schema->components([
             Section::make('Провайдер и ключ')
@@ -86,13 +99,16 @@ class SeoAiSettings extends Page
                     TextInput::make('apiKeyInput')
                         ->label('OpenAI API Key')
                         ->password()
-                        ->placeholder($s->api_key ? $s->masked_api_key : 'sk-...')
+                        ->placeholder($s?->api_key ? $s->masked_api_key : 'sk-...')
                         ->helperText('Оставьте пустым, чтобы не менять сохранённый ключ. После сохранения ключ маскируется.')
                         ->visible(fn ($get) => ($get('provider') ?? $this->provider) === 'openai'),
 
                     Placeholder::make('connection_status_display')
                         ->label('Статус подключения')
                         ->content(function () use ($s) {
+                            if (!$s) {
+                                return new HtmlString('<span style="color: #dc2626;">Настройки недоступны — выполните миграции.</span>');
+                            }
                             $status = $s->connection_status ?? 'unchecked';
                             $color  = match($status) {
                                 'ok'        => 'color: #16a34a',
@@ -248,7 +264,11 @@ class SeoAiSettings extends Page
 
     public function saveSettings(): void
     {
-        $s = SeoAiSetting::current();
+        $s = $this->getSetting();
+        if (!$s) {
+            Notification::make()->title('Таблица настроек недоступна')->body('Выполните миграции базы данных.')->danger()->send();
+            return;
+        }
         $s->provider            = $this->provider;
         $s->model               = $this->model;
         $s->max_tokens          = $this->maxTokens;
@@ -275,7 +295,11 @@ class SeoAiSettings extends Page
 
     public function testConnection(): void
     {
-        $s = SeoAiSetting::current();
+        $s = $this->getSetting();
+        if (!$s) {
+            Notification::make()->title('Настройки недоступны')->body('Выполните миграции.')->danger()->send();
+            return;
+        }
 
         if ($s->provider !== 'openai') {
             Notification::make()
@@ -373,7 +397,7 @@ class SeoAiSettings extends Page
 
             Notification::make()
                 ->title('Тестовая генерация выполнена')
-                ->body("SKU: {$sku} — черновик сохранён. Провайдер: " . SeoAiSetting::current()->provider)
+                ->body("SKU: {$sku} — черновик сохранён. Провайдер: " . ($this->getSetting()?->provider ?? 'неизвестен'))
                 ->success()
                 ->send();
         } catch (\Throwable $e) {

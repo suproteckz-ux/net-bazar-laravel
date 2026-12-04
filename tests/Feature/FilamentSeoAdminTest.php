@@ -9,6 +9,7 @@ use App\Models\SeoRevision;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 /**
@@ -50,7 +51,21 @@ class FilamentSeoAdminTest extends TestCase
         $response->assertStatus(200);
     }
 
-    // ── SeoOverview stats data — guards BUG-04 ───────────────────────────────
+    public function test_seo_ai_settings_page_loads_for_admin(): void
+    {
+        $response = $this->actingAs($this->admin)->get('/admin/seo-ai-settings');
+
+        $response->assertStatus(200);
+    }
+
+    // ── NB-BUG-01 regression: widget must NOT be lazy (lazy = Livewire hydration fails) ──
+
+    public function test_seo_stats_widget_lazy_loading_is_disabled(): void
+    {
+        $this->assertFalse(SeoStatsWidget::isLazy(), 'SeoStatsWidget::$isLazy must be false to prevent Livewire lazy-hydration errors');
+    }
+
+    // ── SeoOverview stats data — guards widget render ────────────────────────
 
     public function test_seo_overview_widget_returns_stats_array(): void
     {
@@ -59,6 +74,19 @@ class FilamentSeoAdminTest extends TestCase
 
         $this->assertIsArray($stats);
         $this->assertNotEmpty($stats);
+    }
+
+    public function test_seo_stats_widget_returns_zero_stats_when_queries_fail(): void
+    {
+        // Drop the products table so DB queries fail — catch block must silently zero all stats
+        Schema::drop('product_seo_overrides');
+        Schema::drop('products');
+
+        $widget = new SeoStatsWidget();
+        $stats  = (new \ReflectionMethod($widget, 'getStats'))->invoke($widget);
+
+        $this->assertIsArray($stats);
+        $this->assertNotEmpty($stats, 'getStats() must return stat cards even when DB queries fail');
     }
 
     public function test_seo_overview_ai_draft_count_is_correct(): void

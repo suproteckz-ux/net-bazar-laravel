@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 class SeoStatsWidget extends StatsOverviewWidget
 {
     protected static ?int $sort = 1;
+    protected static bool $isLazy = false;
     protected ?string $pollingInterval = null;
     protected int | string | array $columnSpan = 'full';
 
