@@ -4,6 +4,7 @@ namespace App\Filament\Resources;
 
 use App\Filament\Resources\ProductResource\Pages;
 use App\Models\Product;
+use App\Services\SkuNormalizer;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
 use Filament\Forms\Components\FileUpload;
@@ -43,7 +44,13 @@ class ProductResource extends Resource
             ->columns([
                 Tables\Columns\TextColumn::make('sku')
                     ->label('Артикул')
-                    ->searchable()
+                    ->searchable(query: function ($query, string $search): void {
+                        foreach (SkuNormalizer::variants($search) as $i => $v) {
+                            $i === 0
+                                ? $query->where('products.sku', 'like', '%' . $v . '%')
+                                : $query->orWhere('products.sku', 'like', '%' . $v . '%');
+                        }
+                    })
                     ->sortable(),
                 Tables\Columns\TextColumn::make('name')
                     ->label('Наименование')

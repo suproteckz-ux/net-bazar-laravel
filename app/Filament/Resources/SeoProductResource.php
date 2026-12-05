@@ -4,6 +4,7 @@ namespace App\Filament\Resources;
 
 use App\Filament\Resources\SeoProductResource\Pages;
 use App\Jobs\GenerateProductSeoJob;
+use App\Services\SkuNormalizer;
 use App\Models\Product;
 use App\Models\ProductSeoOverride;
 use App\Models\SeoAiSetting;
@@ -192,6 +193,61 @@ class SeoProductResource extends Resource
                 ])
                 ->collapsible()
                 ->collapsed(false),
+
+            // Block 4b: AI validation results (warnings from last generation)
+            Section::make('Результаты проверки AI')
+                ->schema([
+                    Placeholder::make('ai_validation_results')
+                        ->label('')
+                        ->content(function ($record) {
+                            $override = $record?->seoOverride;
+                            if (!$override) {
+                                return new HtmlString('<p class="text-sm text-gray-400">SEO не сгенерировано.</p>');
+                            }
+
+                            $warnings = is_array($override->ai_warnings) ? array_values(array_filter($override->ai_warnings)) : [];
+                            $missing  = is_array($override->ai_missing_info) ? array_values(array_filter($override->ai_missing_info)) : [];
+                            $blocking = (bool) $override->has_blocking_warnings;
+
+                            if (!$blocking && empty($warnings) && empty($missing)) {
+                                return new HtmlString(
+                                    '<span class="text-sm text-green-600">✓ Предупреждений нет</span>'
+                                );
+                            }
+
+                            $html = '';
+
+                            if ($blocking) {
+                                $html .= '<div class="rounded-md bg-red-50 dark:bg-red-900/20 border border-red-300 dark:border-red-700 px-4 py-2 mb-3 text-sm text-red-700 dark:text-red-300">'
+                                       . '⛔ <strong>Блокирующие предупреждения:</strong> публикация запрещена до устранения противоречий.'
+                                       . '</div>';
+                            }
+
+                            if (!empty($warnings)) {
+                                $html .= '<p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Предупреждения:</p>'
+                                       . '<ul class="ml-4 text-sm text-gray-600 dark:text-gray-400 list-disc space-y-0.5 mb-3">';
+                                foreach ($warnings as $w) {
+                                    $html .= '<li>' . e((string) $w) . '</li>';
+                                }
+                                $html .= '</ul>';
+                            }
+
+                            if (!empty($missing)) {
+                                $html .= '<p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Недостающие данные:</p>'
+                                       . '<ul class="ml-4 text-sm text-gray-500 dark:text-gray-500 list-disc space-y-0.5">';
+                                foreach ($missing as $m) {
+                                    $html .= '<li>' . e((string) $m) . '</li>';
+                                }
+                                $html .= '</ul>';
+                            }
+
+                            return new HtmlString($html);
+                        })
+                        ->columnSpanFull(),
+                ])
+                ->collapsible()
+                ->collapsed(false)
+                ->visible(fn ($record) => $record?->seoOverride !== null),
 
             // Block 5: AI context diagnostics (collapsed — read-only)
             Section::make('Данные для AI')
@@ -386,6 +442,40 @@ class SeoProductResource extends Resource
                     ->trueIcon('heroicon-m-document-text')
                     ->falseIcon('heroicon-m-minus'),
 
+                // Hidden SKU column — makes sku searchable (cyrillic/latin normalised)
+                Tables\Columns\TextColumn::make('sku')
+                    ->label('Артикул')
+                    ->searchable(query: function ($query, string $search): void {
+                        foreach (SkuNormalizer::variants($search) as $i => $v) {
+                            $i === 0
+                                ? $query->where('products.sku', 'like', '%' . $v . '%')
+                                : $query->orWhere('products.sku', 'like', '%' . $v . '%');
+                        }
+                    })
+                    ->toggleable(isToggledHiddenByDefault: true),
+
+                // Compact warning indicator: ⛔ blocking | ⚠ info | — none
+                Tables\Columns\TextColumn::make('warning_level')
+                    ->label('⚠')
+                    ->getStateUsing(function ($record) {
+                        $o = $record->seoOverride;
+                        if (!$o) return null;
+                        if ($o->has_blocking_warnings) return '⛔';
+                        $warnings = is_array($o->ai_warnings) ? array_filter($o->ai_warnings) : [];
+                        return !empty($warnings) ? '⚠' : null;
+                    })
+                    ->placeholder('—')
+                    ->color(fn ($state) => match($state) {
+                        '⛔' => 'danger',
+                        '⚠' => 'warning',
+                        default => null,
+                    })
+                    ->tooltip(fn ($state) => match($state) {
+                        '⛔' => 'Блокирующие предупреждения — публикация запрещена',
+                        '⚠' => 'Есть информационные предупреждения',
+                        default => 'Нет предупреждений',
+                    }),
+
                 // Combined workflow status badge
                 Tables\Columns\BadgeColumn::make('seo_workflow')
                     ->label('SEO')
@@ -498,13 +588,17 @@ class SeoProductResource extends Resource
 
                 SelectFilter::make('seo_workflow_status')
                     ->label('Рабочий статус')
-                    ->relationship('seoOverride', 'status')
                     ->options([
                         'draft'            => 'Черновик',
                         'pending_approval' => 'Ожидает согласования',
                         'approved'         => 'Согласовано',
                         'published'        => 'Опубликовано',
-                    ]),
+                    ])
+                    ->query(function (Builder $query, array $data) {
+                        $value = $data['value'] ?? null;
+                        if (!$value) return $query;
+                        return $query->whereHas('seoOverride', fn ($q) => $q->where('status', $value));
+                    }),
 
                 SelectFilter::make('ai_generated')
                     ->label('AI генерация')
@@ -539,11 +633,20 @@ class SeoProductResource extends Resource
                     ])
                     ->query(function (Builder $query, array $data) {
                         return match($data['value'] ?? null) {
-                            'blocking' => $query->whereHas('seoOverride', fn ($q) => $q->where('has_blocking_warnings', true)),
-                            'any'      => $query->whereHas('seoOverride', fn ($q) => $q->whereNotNull('ai_warnings')),
-                            'none'     => $query->whereHas('seoOverride', fn ($q) => $q->where(fn ($x) =>
-                                $x->whereNull('has_blocking_warnings')->orWhere('has_blocking_warnings', false)
-                            )),
+                            'blocking' => $query->whereHas('seoOverride',
+                                fn ($q) => $q->where('has_blocking_warnings', true)
+                            ),
+                            // Exclude NULL and empty JSON arrays/strings — a real warning must have content
+                            'any'      => $query->whereHas('seoOverride', fn ($q) =>
+                                $q->whereNotNull('ai_warnings')
+                                  ->whereNotIn('ai_warnings', ['null', '[]', '""', ''])
+                            ),
+                            'none'     => $query->whereHas('seoOverride', fn ($q) =>
+                                $q->where(fn ($x) =>
+                                    $x->whereNull('has_blocking_warnings')
+                                      ->orWhere('has_blocking_warnings', false)
+                                )
+                            ),
                             default    => $query,
                         };
                     }),

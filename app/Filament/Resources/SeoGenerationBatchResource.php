@@ -89,7 +89,16 @@ class SeoGenerationBatchResource extends Resource
 
                 Tables\Columns\TextColumn::make('actual_cost_usd')
                     ->label('Расход $')
-                    ->formatStateUsing(fn ($state) => '$' . number_format((float) $state, 4))
+                    ->getStateUsing(function ($record) {
+                        $cost = (float) $record->actual_cost_usd;
+                        // Completed with positive success count but zero cost = historical batch
+                        // completed before per-job cost tracking was introduced (e937e02).
+                        // ai_usage_logs has no batch_id column, so the cost cannot be recovered.
+                        if ($record->status === 'completed' && $cost === 0.0 && $record->success_count > 0) {
+                            return 'Недоступно';
+                        }
+                        return '$' . number_format($cost, 4);
+                    })
                     ->sortable(),
 
                 Tables\Columns\TextColumn::make('started_by')
