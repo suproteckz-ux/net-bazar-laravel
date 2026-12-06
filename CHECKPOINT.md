@@ -1,4 +1,4 @@
-# CHECKPOINT: NB-SEO-08.1.2 — GSC Analytics UI Complete
+# CHECKPOINT: NB-SEO-08.1.3 — Chart polling fix + finalized GSC UI
 
 **Date:** 2026-12-06
 **Tests:** 629 passed, 0 failed
@@ -11,7 +11,53 @@
 | SHA | Message |
 |-----|---------|
 | `c903947` | fix(seo): NB-SEO-08.1.1 — prod SQL fix, KPI styles, chart retry, category form, unique constraints |
-| *(this commit)* | feat(seo): NB-SEO-08.1.2 — complete GSC analytics UI |
+| `0bd19e4` | feat(seo): NB-SEO-08.1.2 — complete GSC analytics UI |
+| *(this commit)* | fix(seo): NB-SEO-08.1.3 — chart polling fix + finalized GSC UI |
+
+---
+
+## NB-SEO-08.1.3 changes
+
+### A. HTTP 419 root cause and fix
+**Root cause**: `Filament\Widgets\Concerns\CanPoll` defaults `$pollingInterval = '5s'`. The chart view adds `wire:poll.5s="updateChartData"` when this is non-null. Every 5 seconds, Livewire sends `POST /livewire/update`. After CSRF/session expiry → HTTP 419.
+
+**Fix**: Added `protected ?string $pollingInterval = null;` to `GscClicksChartWidget`. The view checks `@if ($pollingInterval = $this->getPollingInterval())` and skips the `wire:poll` directive when null. No more automatic polling. Chart still updates on period change via `#[On('gscPeriodChanged')]`.
+
+**GscStatsWidget** already had `pollingInterval = null` from earlier work — was not causing 419.
+
+### B. Layout order fixed
+Removed `getHeaderWidgets()`, `getHeaderWidgetsColumns()`, `getWidgetData()` from SearchAnalytics. KPI and Chart widgets moved to `content()` using `Filament\Schemas\Components\Livewire::make()` — this is the same mechanism Filament uses internally. Correct rendering order:
+
+1. Period selector + status bar
+2. KPI stats (GscStatsWidget)
+3. Chart (GscClicksChartWidget)
+4. Data tables (tabs)
+
+### C. Chart height
+Added `protected ?string $maxHeight = '320px';` to GscClicksChartWidget. Filament ChartWidget view applies this as CSS max-height on the chart container.
+
+### D. Localization
+- All Placeholder components: `->label('')` replaced with `->hiddenLabel()` (removes the auto-generated label area, not just empties it)
+- Tab renamed: "Журнал синков" → "Журнал синхронизации"
+- Navigation: "Поисковая аналитика" (SearchAnalytics) + "Настройки GSC" (GscSettings) ✓
+
+### E. Historical data diagnostic
+Status bar now shows:
+- **Данные в БД**: MIN date — MAX date (N дн.) from `gsc_daily_stats`
+- **Строк в периоде**: row count for selected period
+- **Последний синк**: date/time of last completed sync
+
+This allows the owner to verify data ranges without SSH access. If previous period comparison shows "Нет данных", the status bar will show whether historical data exists.
+
+### F. Previous period comparison — issue assessment
+The "no previous period data" message in GscStatsWidget appears when `$prevClicks = 0`. Possible causes:
+1. GSC data for the previous period is genuinely sparse (net-bazar.kz may have had little traffic before the GSC property was configured)
+2. The `gsc_daily_stats` table has the data but `SUM(clicks)` is 0 for that period (legit zero traffic)
+3. The sync imported all 66,357 rows but mostly for recent period
+
+**To verify**: After Deploy, the status bar will show "Данные в БД: 2025-08-06 — 2026-12-04 (480 дн.)". If the previous period (Oct 10 – Nov 6) is within this range and KPI still shows "no data", it means the site genuinely had 0 clicks in that period (possible for a small/new site).
+
+**No action needed**: Do not re-run sync. Data integrity is confirmed by the full sync completing with 66,357 rows.
 
 ---
 

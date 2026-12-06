@@ -9,6 +9,7 @@ use Carbon\Carbon;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Select;
 use Filament\Pages\Page;
+use Filament\Schemas\Components\Livewire as SchemaLivewire;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Tabs;
 use Filament\Schemas\Schema;
@@ -27,30 +28,6 @@ class SearchAnalytics extends Page
     public string $period   = '28';
     public string $dateFrom = '';
     public string $dateTo   = '';
-
-    // ── Filament widget API ──────────────────────────────────────────────────
-
-    protected function getHeaderWidgets(): array
-    {
-        return [
-            GscStatsWidget::class,
-            GscClicksChartWidget::class,
-        ];
-    }
-
-    public function getHeaderWidgetsColumns(): int
-    {
-        return 1;
-    }
-
-    /** Initial data passed to each header widget on mount. */
-    public function getWidgetData(): array
-    {
-        return [
-            'dateFrom' => $this->dateFrom,
-            'dateTo'   => $this->dateTo,
-        ];
-    }
 
     // ── Page metadata ────────────────────────────────────────────────────────
 
@@ -134,25 +111,27 @@ class SearchAnalytics extends Page
             ]);
         }
 
+        $widgetData = fn () => ['dateFrom' => $this->dateFrom, 'dateTo' => $this->dateTo];
+
         return $schema->components([
             // Alpine gscTable helper — defined once, persisted by wire:ignore
             \Filament\Forms\Components\Placeholder::make('gsc_table_fn')
-                ->label('')->hiddenLabel()
+                ->hiddenLabel()
                 ->content(fn () => $this->gscTableFnScript())
                 ->columnSpanFull(),
 
-            // Period selector
+            // 1. Period selector + status bar (MUST be first)
             Section::make('Период')
                 ->schema([
                     Select::make('period')
                         ->label('Период')
                         ->options([
-                            '7'    => 'Последние 7 дней',
-                            '28'   => 'Последние 28 дней',
-                            '90'   => 'Последние 90 дней',
-                            '180'  => 'Последние 6 месяцев',
-                            '365'  => 'Последние 12 месяцев',
-                            'all'  => 'Все данные',
+                            '7'      => 'Последние 7 дней',
+                            '28'     => 'Последние 28 дней',
+                            '90'     => 'Последние 90 дней',
+                            '180'    => 'Последние 6 месяцев',
+                            '365'    => 'Последние 12 месяцев',
+                            'all'    => 'Все данные',
                             'custom' => 'Произвольный',
                         ])
                         ->default('28')
@@ -169,19 +148,29 @@ class SearchAnalytics extends Page
                         ->live()
                         ->afterStateUpdated(fn () => $this->updatedDateTo()),
                     \Filament\Forms\Components\Placeholder::make('period_info')
-                        ->label('')
+                        ->hiddenLabel()
                         ->content(fn () => $this->renderStatusBar($setting))
                         ->columnSpanFull(),
                 ])
                 ->columns(4),
 
-            // Data tabs
+            // 2. KPI stats (inline Livewire component — renders after period selector)
+            SchemaLivewire::make(GscStatsWidget::class, $widgetData)
+                ->key('gsc-stats-widget')
+                ->columnSpanFull(),
+
+            // 3. Chart (inline Livewire component — no polling, updates via event)
+            SchemaLivewire::make(GscClicksChartWidget::class, $widgetData)
+                ->key('gsc-chart-widget')
+                ->columnSpanFull(),
+
+            // 4. Data tabs
             Tabs::make('analytics_tabs')
                 ->tabs([
                     Tabs\Tab::make('Запросы')
                         ->schema([
                             \Filament\Forms\Components\Placeholder::make('queries_table')
-                                ->label('')
+                                ->hiddenLabel()
                                 ->content(fn () => $this->renderQueriesSection($setting))
                                 ->columnSpanFull(),
                         ]),
@@ -189,7 +178,7 @@ class SearchAnalytics extends Page
                     Tabs\Tab::make('Страницы')
                         ->schema([
                             \Filament\Forms\Components\Placeholder::make('pages_table')
-                                ->label('')
+                                ->hiddenLabel()
                                 ->content(fn () => $this->renderPagesSection($setting))
                                 ->columnSpanFull(),
                         ]),
@@ -197,7 +186,7 @@ class SearchAnalytics extends Page
                     Tabs\Tab::make('Страны')
                         ->schema([
                             \Filament\Forms\Components\Placeholder::make('countries_table')
-                                ->label('')
+                                ->hiddenLabel()
                                 ->content(fn () => $this->renderCountriesSection($setting))
                                 ->columnSpanFull(),
                         ]),
@@ -205,15 +194,15 @@ class SearchAnalytics extends Page
                     Tabs\Tab::make('Устройства')
                         ->schema([
                             \Filament\Forms\Components\Placeholder::make('devices_table')
-                                ->label('')
+                                ->hiddenLabel()
                                 ->content(fn () => $this->renderDevicesSection($setting))
                                 ->columnSpanFull(),
                         ]),
 
-                    Tabs\Tab::make('Журнал синков')
+                    Tabs\Tab::make('Журнал синхронизации')
                         ->schema([
                             \Filament\Forms\Components\Placeholder::make('sync_log')
-                                ->label('')
+                                ->hiddenLabel()
                                 ->content(fn () => $this->renderSyncLogSection($setting))
                                 ->columnSpanFull(),
                         ]),
@@ -232,28 +221,31 @@ class SearchAnalytics extends Page
                 ->orderByDesc('id')
                 ->first(['completed_at', 'rows_imported', 'type']);
 
-            $lastDataDate = DB::table('gsc_daily_stats')
-                ->where('gsc_setting_id', $setting->id)
-                ->max('date');
+            $dailyMin = DB::table('gsc_daily_stats')->where('gsc_setting_id', $setting->id)->min('date');
+            $dailyMax = DB::table('gsc_daily_stats')->where('gsc_setting_id', $setting->id)->max('date');
+            $dailyCnt = DB::table('gsc_daily_stats')->where('gsc_setting_id', $setting->id)->count();
 
-            $totalRows = DB::table('gsc_daily_stats')
-                ->where('gsc_setting_id', $setting->id)
-                ->whereBetween('date', [$this->dateFrom, $this->dateTo])
-                ->count();
+            $totalRows = $this->dateFrom && $this->dateTo
+                ? DB::table('gsc_daily_stats')
+                    ->where('gsc_setting_id', $setting->id)
+                    ->whereBetween('date', [$this->dateFrom, $this->dateTo])
+                    ->count()
+                : 0;
         } catch (\Throwable) {
             $lastSync = null;
-            $lastDataDate = null;
-            $totalRows = 0;
+            $dailyMin = $dailyMax = null;
+            $dailyCnt = $totalRows = 0;
         }
 
         $syncText = $lastSync
             ? Carbon::parse($lastSync->completed_at)->format('d.m.Y H:i')
               . ' (' . ($lastSync->type === 'initial' ? 'полный' : 'инкрем.') . ')'
-              . ', ' . number_format((int)$lastSync->rows_imported, 0, '.', ' ') . ' строк'
+              . ', ' . number_format((int)$lastSync->rows_imported, 0, '.', ' ') . ' стр.'
             : 'нет данных';
 
-        $dataFresh = $lastDataDate
-            ? Carbon::parse($lastDataDate)->format('d.m.Y')
+        $dataRange = ($dailyMin && $dailyMax)
+            ? Carbon::parse($dailyMin)->format('d.m.Y') . ' — ' . Carbon::parse($dailyMax)->format('d.m.Y')
+              . ' (' . $dailyCnt . ' дн.)'
             : '—';
 
         $period = $this->dateFrom && $this->dateTo
@@ -261,14 +253,14 @@ class SearchAnalytics extends Page
             : '—';
 
         $items = [
-            ['Сайт', htmlspecialchars($setting->site_url ?? '—', ENT_QUOTES)],
-            ['Период', $period],
+            ['Сайт',           htmlspecialchars($setting->site_url ?? '—', ENT_QUOTES)],
+            ['Выбранный период', $period],
             ['Строк в периоде', number_format($totalRows, 0, '.', ' ')],
+            ['Данные в БД',    $dataRange],
             ['Последний синк', $syncText],
-            ['Последние данные', $dataFresh],
         ];
 
-        $html = '<div style="display:flex;flex-wrap:wrap;gap:1rem;font-size:0.8125rem;color:#6b7280">';
+        $html = '<div style="display:flex;flex-wrap:wrap;gap:1rem;font-size:0.8125rem;color:#6b7280;padding:0.25rem 0">';
         foreach ($items as [$label, $value]) {
             $html .= "<span><strong style=\"color:#374151\">{$label}:</strong>&nbsp;{$value}</span>";
         }
