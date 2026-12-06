@@ -64,7 +64,7 @@ class SearchAnalytics extends Page
         if (!$setting) {
             return $schema->components([
                 Section::make('GSC не настроен')
-                    ->description('Перейдите в раздел «Поисковая аналитика» для настройки Google Search Console.')
+                    ->description('Перейдите в раздел «Настройки GSC» для настройки Google Search Console.')
                     ->schema([]),
             ]);
         }
@@ -174,17 +174,17 @@ class SearchAnalytics extends Page
             $avgPos = '—';
         }
 
-        $card = fn (string $label, string $value, string $color) =>
-            "<div class=\"bg-{$color}-50 dark:bg-{$color}-900/20 rounded-lg p-4 text-center\">" .
-            "<div class=\"text-2xl font-bold text-{$color}-700 dark:text-{$color}-300\">{$value}</div>" .
-            "<div class=\"text-sm text-gray-500 mt-1\">{$label}</div></div>";
+        $card = fn (string $label, string $value, string $bg, string $fg) =>
+            "<div style=\"background:{$bg};border-radius:0.5rem;padding:1rem;text-align:center;min-width:0\">" .
+            "<div style=\"font-size:1.5rem;font-weight:700;color:{$fg}\">{$value}</div>" .
+            "<div style=\"font-size:0.875rem;color:#6b7280;margin-top:0.25rem\">{$label}</div></div>";
 
         return new HtmlString(
-            '<div class="grid grid-cols-4 gap-4">' .
-            $card('Клики', number_format($clicks, 0, '.', ' '), 'green') .
-            $card('Показы', number_format($impressions, 0, '.', ' '), 'blue') .
-            $card('CTR', $ctr . '%', 'yellow') .
-            $card('Средняя позиция', (string) $avgPos, 'purple') .
+            '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:1rem">' .
+            $card('Клики', number_format($clicks, 0, '.', ' '), '#f0fdf4', '#15803d') .
+            $card('Показы', number_format($impressions, 0, '.', ' '), '#eff6ff', '#1d4ed8') .
+            $card('CTR', $ctr . '%', '#fefce8', '#854d0e') .
+            $card('Средняя позиция', (string) $avgPos, '#faf5ff', '#7e22ce') .
             '</div>'
         );
     }
@@ -209,31 +209,38 @@ class SearchAnalytics extends Page
         $clicks      = $rows->pluck('clicks')->toJson();
         $impressions = $rows->pluck('impressions')->toJson();
 
-        $id = 'gsc-chart-' . uniqid();
+        $id   = 'gsc-chart-' . uniqid();
+        $fn   = 'gscInit' . str_replace('-', '', str_replace('gsc-chart-', '', $id));
         return new HtmlString(<<<HTML
-<div style="position:relative;height:280px">
-  <canvas id="{$id}"></canvas>
-</div>
 <script>
-(function() {
-  var ctx = document.getElementById('{$id}');
-  if (!ctx || typeof Chart === 'undefined') return;
-  new Chart(ctx, {
+function {$fn}(attempt) {
+  attempt = attempt || 0;
+  if (typeof Chart === 'undefined') {
+    if (attempt < 40) setTimeout(function(){ {$fn}(attempt + 1); }, 100);
+    return;
+  }
+  var el = document.getElementById('{$id}');
+  if (!el) return;
+  if (el._gscChart) { el._gscChart.destroy(); }
+  el._gscChart = new Chart(el, {
     type: 'line',
     data: {
       labels: {$labels},
       datasets: [
         {label:'Клики',data:{$clicks},borderColor:'#22c55e',backgroundColor:'rgba(34,197,94,0.1)',tension:0.3,fill:true},
-        {label:'Показы',data:{$impressions},borderColor:'#3b82f6',backgroundColor:'rgba(59,130,246,0.08)',tension:0.3,fill:true,yAxisID:'y2'}
+        {label:'Показы',data:{$impressions},borderColor:'#3b82f6',backgroundColor:'rgba(59,130,246,0.08)',tension:0.3,fill:true,yAxisID:'impressions'}
       ]
     },
     options: {
       responsive:true,maintainAspectRatio:false,
-      scales:{y:{beginAtZero:true,position:'left'},y2:{beginAtZero:true,position:'right',grid:{drawOnChartArea:false}}}
+      scales:{y:{beginAtZero:true,position:'left'},impressions:{beginAtZero:true,position:'right',grid:{drawOnChartArea:false}}}
     }
   });
-})();
+}
 </script>
+<div x-data x-init="{$fn}()" style="position:relative;height:280px">
+  <canvas id="{$id}"></canvas>
+</div>
 HTML);
     }
 

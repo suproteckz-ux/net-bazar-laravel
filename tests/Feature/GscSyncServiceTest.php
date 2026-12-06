@@ -325,11 +325,16 @@ PEM;
         $this->assertSame('home', $result['entity_id']);
     }
 
-    public function test_url_resolver_maps_product_url(): void
+    private function seedTestCategory(string $id = 'gsc-test-cat'): void
     {
         DB::table('source_categories')->insertOrIgnore([
-            'id' => 'gsc-test-cat', 'name' => 'GSC Test', 'path' => 'GSC Test', 'present' => 1,
+            'id' => $id, 'name' => 'GSC Test', 'path' => 'GSC Test', 'present' => 1,
         ]);
+    }
+
+    public function test_url_resolver_maps_product_url_via_url_slug(): void
+    {
+        $this->seedTestCategory();
         DB::table('products')->insertOrIgnore([
             'sku'                  => 'TEST-SKU-001',
             'source_offer_id'      => 'OFFER-001',
@@ -343,12 +348,60 @@ PEM;
             'source_description'   => '',
             'source_photos_json'   => '[]',
             'present'              => 1,
+            'url_slug'             => 'test-product-slug-001',
         ]);
 
-        // Product URL in this app is /product/{sku} (see routes/web.php)
-        $result = app(GscUrlResolver::class)->resolve('https://www.netbazar.kz/product/TEST-SKU-001');
+        // Canonical product URLs use url_slug, not raw SKU (ProductController step 1)
+        $result = app(GscUrlResolver::class)->resolve('https://www.netbazar.kz/product/test-product-slug-001');
         $this->assertSame('product', $result['entity_type']);
         $this->assertSame('TEST-SKU-001', $result['entity_id']);
+    }
+
+    public function test_url_resolver_does_not_resolve_raw_sku(): void
+    {
+        $this->seedTestCategory();
+        DB::table('products')->insertOrIgnore([
+            'sku'                  => 'RAW-SKU-002',
+            'source_offer_id'      => 'OFFER-002',
+            'name'                 => 'Raw SKU Product',
+            'brand'                => 'B',
+            'price_kzt'            => '500.00',
+            'quantity'             => 0,
+            'available'            => 0,
+            'source_category_id'   => 'gsc-test-cat',
+            'source_category_path' => 'GSC Test',
+            'source_description'   => '',
+            'source_photos_json'   => '[]',
+            'url_slug'             => 'raw-sku-product-slug',
+        ]);
+
+        // Raw SKU in URL → null (resolver checks url_slug, not sku)
+        $result = app(GscUrlResolver::class)->resolve('https://www.netbazar.kz/product/RAW-SKU-002');
+        $this->assertNull($result['entity_type']);
+    }
+
+    public function test_url_resolver_maps_catalog_url_via_kaspi_categories_url_slug(): void
+    {
+        DB::table('kaspi_categories')->insertOrIgnore([
+            'id'        => 'kcat-001',
+            'name'      => 'Test Kaspi Category',
+            'path'      => 'Test Kaspi Category',
+            'source_id' => 'src-001',
+            'url_slug'  => 'test-kaspi-slug',
+        ]);
+
+        // Uses kaspi_categories.url_slug (not kaspi_category_overrides.seo_slug — that column does not exist)
+        $result = app(GscUrlResolver::class)->resolve('https://www.netbazar.kz/catalog/test-kaspi-slug');
+        $this->assertSame('category', $result['entity_type']);
+        $this->assertSame('kcat-001', $result['entity_id']);
+    }
+
+    public function test_url_resolver_no_seo_slug_column_error(): void
+    {
+        // Regression: previously queried kaspi_category_overrides.seo_slug which doesn't exist → SQL error.
+        // This must resolve without throwing.
+        $result = app(GscUrlResolver::class)->resolve('https://www.netbazar.kz/catalog/non-existent-slug');
+        $this->assertNull($result['entity_type'], 'Unknown catalog slug must return null, not throw SQL error');
     }
 
     public function test_url_resolver_returns_null_for_unknown(): void
@@ -356,5 +409,29 @@ PEM;
         $result = app(GscUrlResolver::class)->resolve('https://www.netbazar.kz/some/unknown/path/xyz');
         $this->assertNull($result['entity_type']);
         $this->assertNull($result['entity_id']);
+    }
+
+    public function test_sync_does_not_abort_on_bad_page_url(): void
+    {
+        $setting = $this->makeSetting();
+        $this->stubAuth();
+
+        Http::fake([
+            'https://www.googleapis.com/webmasters/v3/sites/*' => function ($request) {
+                $body = json_decode($request->body(), true);
+                $dims = $body['dimensions'] ?? [];
+                if ($dims === ['date', 'page']) {
+                    // Return a page URL that would trigger the old seo_slug SQL error
+                    return Http::response(['rows' => [
+                        ['keys' => ['2026-11-01', 'https://www.netbazar.kz/catalog/any-slug'], 'clicks' => 1, 'impressions' => 10, 'ctr' => 0.1, 'position' => 5.0],
+                    ]], 200);
+                }
+                return Http::response(['rows' => []], 200);
+            },
+        ]);
+
+        $log = app(GscSyncService::class)->runIncrementalSync($setting);
+
+        $this->assertSame('completed', $log->status, 'Sync must complete even when page URL cannot be resolved');
     }
 }

@@ -5,6 +5,7 @@ namespace App\Services\Gsc;
 use App\Models\GscSetting;
 use App\Models\GscSyncLog;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -14,19 +15,20 @@ use Illuminate\Support\Facades\Log;
  */
 class GscSyncService
 {
-    private const GSC_MAX_MONTHS = 16;
+    private const GSC_MAX_MONTHS  = 16;
     private const INCREMENTAL_DAYS = 5;
-    private const ROW_LIMIT = 25000;
+    private const ROW_LIMIT        = 25000;
+    private const LOCK_TTL         = 7200; // 2 hours
 
     public function __construct(
         private GscApiClient $api,
         private GscUrlResolver $urlResolver,
     ) {}
 
-    public function runInitialSync(GscSetting $setting): GscSyncLog
+    public function runInitialSync(GscSetting $setting, int $months = self::GSC_MAX_MONTHS): GscSyncLog
     {
         $dateTo   = Carbon::today()->subDays(2)->toDateString();
-        $dateFrom = Carbon::today()->subMonths(self::GSC_MAX_MONTHS)->toDateString();
+        $dateFrom = Carbon::today()->subMonths($months)->toDateString();
 
         return $this->runSync($setting, $dateFrom, $dateTo, 'initial');
     }
@@ -41,6 +43,21 @@ class GscSyncService
 
     private function runSync(GscSetting $setting, string $dateFrom, string $dateTo, string $type): GscSyncLog
     {
+        $lock = Cache::lock('gsc_sync_' . $setting->id, self::LOCK_TTL);
+
+        if (!$lock->get()) {
+            return GscSyncLog::create([
+                'gsc_setting_id' => $setting->id,
+                'type'           => $type,
+                'status'         => 'failed',
+                'date_from'      => $dateFrom,
+                'date_to'        => $dateTo,
+                'started_at'     => now(),
+                'completed_at'   => now(),
+                'error_message'  => 'Синхронизация уже выполняется для этого GSC-ресурса',
+            ]);
+        }
+
         $log = GscSyncLog::create([
             'gsc_setting_id' => $setting->id,
             'type'           => $type,
@@ -59,9 +76,9 @@ class GscSyncService
             $rows += $this->syncDevices($setting, $dateFrom, $dateTo);
 
             $log->update([
-                'status'       => 'completed',
-                'rows_imported'=> $rows,
-                'completed_at' => now(),
+                'status'        => 'completed',
+                'rows_imported' => $rows,
+                'completed_at'  => now(),
             ]);
 
             $setting->update(['last_sync_at' => now()]);
@@ -73,6 +90,8 @@ class GscSyncService
                 'error_message' => $e->getMessage(),
                 'completed_at'  => now(),
             ]);
+        } finally {
+            $lock->release();
         }
 
         return $log->fresh();
@@ -116,12 +135,18 @@ class GscSyncService
         $count = 0;
         foreach ($result['rows'] ?? [] as $row) {
             [$date, $page] = $row['keys'];
-            $entity = $this->urlResolver->resolve($page);
+            try {
+                $entity = $this->urlResolver->resolve($page);
+            } catch (\Throwable) {
+                $entity = ['entity_type' => null, 'entity_id' => null];
+            }
+
+            $pageKey = substr($page, 0, 700);
 
             DB::table('gsc_page_stats')->upsert([
                 'gsc_setting_id' => $setting->id,
                 'date'           => $date,
-                'page'           => $page,
+                'page'           => $pageKey,
                 'clicks'         => (int) $row['clicks'],
                 'impressions'    => (int) $row['impressions'],
                 'ctr'            => (float) $row['ctr'],
@@ -148,11 +173,12 @@ class GscSyncService
         $count = 0;
         foreach ($result['rows'] ?? [] as $row) {
             [$date, $query] = $row['keys'];
+            $queryKey = substr($query, 0, 700);
 
             DB::table('gsc_query_stats')->upsert([
                 'gsc_setting_id' => $setting->id,
                 'date'           => $date,
-                'query'          => $query,
+                'query'          => $queryKey,
                 'clicks'         => (int) $row['clicks'],
                 'impressions'    => (int) $row['impressions'],
                 'ctr'            => (float) $row['ctr'],

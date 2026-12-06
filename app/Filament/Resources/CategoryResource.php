@@ -12,7 +12,6 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
-use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Tables;
@@ -252,99 +251,103 @@ class CategoryResource extends Resource
 
     public static function form(Schema $schema): Schema
     {
-        return $schema->components([
-            Grid::make(2)->schema([
-                Section::make('Базовая категория (из Kaspi, только для чтения)')
-                    ->schema([
-                        TextInput::make('id')
-                            ->label('ID категории')
-                            ->disabled(),
-                        TextInput::make('name')
-                            ->label('Название из Kaspi')
-                            ->disabled()
-                            ->helperText('Перезаписывается при каждом импорте из фида'),
-                        TextInput::make('path')
-                            ->label('Путь в дереве категорий')
-                            ->disabled(),
-                    ])
-                    ->columns(1),
+        return $schema->columns(2)->components([
+            // Row 1 left: read-only Kaspi info
+            Section::make('Базовая категория (из Kaspi, только для чтения)')
+                ->schema([
+                    TextInput::make('id')
+                        ->label('ID категории')
+                        ->disabled(),
+                    TextInput::make('name')
+                        ->label('Название из Kaspi')
+                        ->disabled()
+                        ->helperText('Перезаписывается при каждом импорте из фида'),
+                    TextInput::make('path')
+                        ->label('Путь в дереве категорий')
+                        ->disabled(),
+                ])
+                ->columns(1)
+                ->columnSpan(1),
 
-                Section::make('Отображение в каталоге')
-                    ->description('Не перезаписываются Kaspi-синком.')
-                    ->schema([
-                        TextInput::make('display_name')
-                            ->label('Название для отображения')
-                            ->helperText('Если заполнено — показывается вместо названия из Kaspi')
-                            ->maxLength(255),
-                        TextInput::make('display_order')
-                            ->label('Порядок сортировки')
-                            ->numeric()
-                            ->helperText('Меньшее число — выше. Пусто — сортировка по алфавиту'),
-                    ])
-                    ->columns(1),
-            ]),
+            // Row 1 right: display settings
+            Section::make('Отображение в каталоге')
+                ->description('Не перезаписываются Kaspi-синком.')
+                ->schema([
+                    TextInput::make('display_name')
+                        ->label('Название для отображения')
+                        ->helperText('Если заполнено — показывается вместо названия из Kaspi')
+                        ->maxLength(255),
+                    TextInput::make('display_order')
+                        ->label('Порядок сортировки')
+                        ->numeric()
+                        ->helperText('Меньшее число — выше. Пусто — сортировка по алфавиту'),
+                ])
+                ->columns(1)
+                ->columnSpan(1),
 
-            Grid::make(2)->schema([
-                Section::make('SEO (опубликованное)')
-                    ->description('Не перезаписываются Kaspi-синком.')
-                    ->schema([
-                        TextInput::make('seo_title')
-                            ->label('Title страницы')
-                            ->maxLength(255)
-                            ->placeholder('Если пусто — генерируется автоматически'),
-                        Textarea::make('meta_description')
-                            ->label('Meta description')
-                            ->rows(3)
-                            ->maxLength(500),
-                        TextInput::make('h1')
-                            ->label('H1 заголовок')
-                            ->maxLength(255)
-                            ->placeholder('Если пусто — используется название категории'),
-                        Textarea::make('seo_text')
-                            ->label('SEO-текст (отображается под товарами)')
-                            ->rows(8)
-                            ->maxLength(10000),
-                    ])
-                    ->columns(1),
+            // Row 2 left: live SEO fields
+            Section::make('SEO (опубликованное)')
+                ->description('Не перезаписываются Kaspi-синком.')
+                ->schema([
+                    TextInput::make('seo_title')
+                        ->label('Title страницы')
+                        ->maxLength(255)
+                        ->placeholder('Если пусто — генерируется автоматически'),
+                    Textarea::make('meta_description')
+                        ->label('Meta description')
+                        ->rows(3)
+                        ->maxLength(500),
+                    TextInput::make('h1')
+                        ->label('H1 заголовок')
+                        ->maxLength(255)
+                        ->placeholder('Если пусто — используется название категории'),
+                    Textarea::make('seo_text')
+                        ->label('SEO-текст (отображается под товарами)')
+                        ->rows(8)
+                        ->maxLength(10000),
+                ])
+                ->columns(1)
+                ->columnSpan(1),
 
-                Section::make('Состояние черновика')
-                    ->description('Последний черновик, сгенерированный AI. Нажмите «Опубликовать черновик SEO» в заголовке, чтобы применить на сайт.')
-                    ->schema([
-                        Placeholder::make('draft_notice')
-                            ->label('')
-                            ->content(fn ($record) => !empty($record?->override?->draft_seo_title)
-                                ? new HtmlString('<span class="text-sm text-amber-600 dark:text-amber-400 font-medium">⚠ Есть неопубликованный черновик — проверьте поля ниже и опубликуйте.</span>')
-                                : new HtmlString('<span class="text-sm text-gray-400">Черновик отсутствует. Нажмите «Сгенерировать SEO» для создания.</span>')
-                            )
-                            ->columnSpanFull(),
-                        TextInput::make('draft_seo_title')
-                            ->label('Черновик: Title')
-                            ->disabled()
-                            ->dehydrated(false)
-                            ->placeholder('—'),
-                        Textarea::make('draft_meta_description')
-                            ->label('Черновик: Meta description')
-                            ->disabled()
-                            ->dehydrated(false)
-                            ->rows(3)
-                            ->placeholder('—'),
-                        TextInput::make('draft_h1')
-                            ->label('Черновик: H1')
-                            ->disabled()
-                            ->dehydrated(false)
-                            ->placeholder('—'),
-                        Textarea::make('draft_seo_text')
-                            ->label('Черновик: SEO-текст')
-                            ->disabled()
-                            ->dehydrated(false)
-                            ->rows(8)
-                            ->placeholder('—')
-                            ->columnSpanFull(),
-                    ])
-                    ->columns(1)
-                    ->collapsed()
-                    ->collapsible(),
-            ]),
+            // Row 2 right: AI draft (collapsed by default)
+            Section::make('Состояние черновика')
+                ->description('Последний черновик, сгенерированный AI. Нажмите «Опубликовать черновик SEO» в заголовке, чтобы применить на сайт.')
+                ->schema([
+                    Placeholder::make('draft_notice')
+                        ->label('')
+                        ->content(fn ($record) => !empty($record?->override?->draft_seo_title)
+                            ? new HtmlString('<span class="text-sm text-amber-600 dark:text-amber-400 font-medium">⚠ Есть неопубликованный черновик — проверьте поля ниже и опубликуйте.</span>')
+                            : new HtmlString('<span class="text-sm text-gray-400">Черновик отсутствует. Нажмите «Сгенерировать SEO» для создания.</span>')
+                        )
+                        ->columnSpanFull(),
+                    TextInput::make('draft_seo_title')
+                        ->label('Черновик: Title')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->placeholder('—'),
+                    Textarea::make('draft_meta_description')
+                        ->label('Черновик: Meta description')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->rows(3)
+                        ->placeholder('—'),
+                    TextInput::make('draft_h1')
+                        ->label('Черновик: H1')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->placeholder('—'),
+                    Textarea::make('draft_seo_text')
+                        ->label('Черновик: SEO-текст')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->rows(8)
+                        ->placeholder('—')
+                        ->columnSpanFull(),
+                ])
+                ->columns(1)
+                ->columnSpan(1)
+                ->collapsed()
+                ->collapsible(),
         ]);
     }
 

@@ -23,7 +23,7 @@ use Illuminate\Support\HtmlString;
 class GscSettings extends Page
 {
     protected static \BackedEnum|string|null $navigationIcon = 'heroicon-o-magnifying-glass-circle';
-    protected static ?string $navigationLabel = 'Поисковая аналитика';
+    protected static ?string $navigationLabel = 'Настройки GSC';
     protected static ?int    $navigationSort  = 10;
 
     protected Width|string|null $maxContentWidth = Width::Full;
@@ -32,7 +32,7 @@ class GscSettings extends Page
     public bool    $isActive             = false;
     public string  $keyJsonInput         = '';
 
-    public function getTitle(): string { return 'Поисковая аналитика (GSC)'; }
+    public function getTitle(): string { return 'Настройки GSC'; }
 
     public static function getNavigationGroup(): string|\UnitEnum|null
     {
