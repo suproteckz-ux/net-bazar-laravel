@@ -1,7 +1,7 @@
-# CHECKPOINT: NB-SEO-09.3 — GSC data completeness and secure report downloads
+# CHECKPOINT: NB-SEO-09.4 — Memory-efficient resumable GSC page-query import
 
 **Date:** 2026-12-06
-**Tests:** 691 passed, 0 failed
+**Tests:** 699 passed, 0 failed
 **Branch:** master
 
 ---
@@ -10,13 +10,80 @@
 
 | SHA | Message |
 |-----|---------|
-| `c903947` | fix(seo): NB-SEO-08.1.1 — prod SQL fix, KPI styles, chart retry, category form, unique constraints |
-| `0bd19e4` | feat(seo): NB-SEO-08.1.2 — complete GSC analytics UI |
-| `1c59dc4` | fix(seo): NB-SEO-08.1.3 — chart polling fix + finalized GSC UI |
 | `080f6aa` | feat(seo): NB-SEO-09 — autonomous SEO autopilot |
 | `2771fd5` | fix(seo): NB-SEO-09.1 — fix Filament autopilot page rendering |
 | `ce61daa` | fix(seo): NB-SEO-09.2 — report export fix and autopilot acceptance |
-| *(this commit)* | fix(seo): NB-SEO-09.3 — restore GSC data completeness and secure report downloads |
+| `d0e6c98` | fix(seo): NB-SEO-09.3 — restore GSC data completeness and secure report downloads |
+| *(this commit)* | fix(seo): NB-SEO-09.4 — memory-efficient resumable GSC page-query import |
+
+---
+
+## NB-SEO-09.4 — Root cause and fix
+
+### OOM: `Allowed memory size of 134217728 bytes exhausted`
+
+**Root cause:** `fetchAllRows()` accumulates ALL API pages in a single PHP array before returning. For `['date', 'page', 'query']` over 16 months, this can reach tens of millions of rows (1000 pages × 100 queries/day × 480 days) → hundreds of MB.
+
+**Fix strategy:** Process one calendar day per loop iteration. Each day's API pages are streamed directly to the DB and freed before the next fetch. Peak memory per iteration ≤ `PQ_PAGE_SIZE × ~200 bytes = ~200 KB`.
+
+### Changes
+
+**`app/Services/Gsc/GscSyncService.php`**
+- Added constants `PQ_PAGE_SIZE = 1000`, `PQ_UPSERT_SIZE = 500`, `PQ_CKPT_TTL = 2592000`
+- Rewrote private `syncPageQueries()` — day-by-day loop, checkpoint support, progress callback
+- Added private `syncPageQueriesForDate()` — single-day stream: one API page fetched, upserted, freed before the next
+- Updated `runPageQuerySync()` — added `$pageSize`, `$resume`, `$progress` params; checkpoint reset on `$resume=false`
+- Added private `pqCheckpointKey(int $settingId)` — cache key `gsc_pq_ckpt_{id}`
+- Checkpoint is scoped to standalone recovery (`useCheckpoint=true`); regular `runSync()` path uses `useCheckpoint=false` to avoid cross-contamination with the daily incremental sync
+
+**`app/Console/Commands/GscSyncPageQueries.php`**
+- Added `--page-size=1000` option
+- Added `--reset` option (clears checkpoint)
+- Added progress output: date | saved | total | peak MB
+
+### Memory analysis of other sync methods
+
+| Method | Dimensions | Max rows (16 months) | Risk |
+|--------|-----------|----------------------|------|
+| `syncDaily` | `['date']` | ~480 | None |
+| `syncCountries` | `['date','country']` | ~4800 | None |
+| `syncDevices` | `['date','device']` | ~1440 | None |
+| `syncPages` | `['date','page']` | ~50K | Low — initial sync ran without OOM |
+| `syncQueries` | `['date','query']` | ~50K | Low — initial sync ran without OOM |
+| `syncPageQueries` | `['date','page','query']` | Millions | **Fixed** — was OOM cause |
+
+`syncPages` and `syncQueries` still use `fetchAllRows()` but the initial sync at d0e6c98 completed successfully, confirming they are within memory limits for this site. Future-proofing them is out of scope per NB-SEO-09.4 constraints.
+
+### Checkpoint resume logic
+
+- Key: `gsc_pq_ckpt_{setting_id}` in cache (array store / 30-day TTL)
+- Written: after each successfully processed day
+- Read: at the start of `syncPageQueries()` to resume from `checkpoint + 1 day`
+- Cleared: after successful completion of full range
+- Preserved: on exception (crash/OOM) — next run with `--resume` continues from last good day
+- Reset: `--reset` clears checkpoint before starting
+
+### Recovery command (for production after Deploy)
+
+```
+php artisan gsc:sync-page-queries --months=16
+```
+
+If interrupted, resume without `--reset`. Check peak memory in output — target < 100 MB.
+
+### Tests added (`tests/Feature/GscSyncServiceTest.php`)
+
+8 new tests (691 → 699 total):
+1. `test_page_query_sync_sends_single_day_api_requests` — structural: each API call spans exactly one day
+2. `test_page_query_sync_paginates_within_a_single_day` — pagination within a day, all rows saved
+3. `test_page_query_sync_saves_checkpoint_after_each_day` — checkpoint cleared on success
+4. `test_page_query_sync_resumes_from_checkpoint` — pre-seeded checkpoint skips prior days
+5. `test_page_query_sync_reset_clears_checkpoint` — `--reset` processes all days
+6. `test_page_query_sync_preserves_checkpoint_on_failure` — checkpoint NOT cleared on API failure
+7. `test_page_query_sync_stores_zero_click_rows` — 0 clicks / 42 impressions saved correctly
+8. `test_page_query_sync_upsert_is_idempotent` — re-import updates rows, no duplicates
+
+**Carbon/cache TTL note (test infrastructure):** Laravel's array cache driver uses `Carbon::now()->getTimestamp()` for TTL checks. Any cache assertion that runs after `Carbon::setTestNow()` reset must read the cache value BEFORE resetting, otherwise entries appear expired.
 
 ---
 
