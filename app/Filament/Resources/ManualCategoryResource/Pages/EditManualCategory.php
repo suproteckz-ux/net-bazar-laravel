@@ -5,11 +5,14 @@ namespace App\Filament\Resources\ManualCategoryResource\Pages;
 use App\Filament\Resources\ManualCategoryResource;
 use Filament\Actions\DeleteAction;
 use Filament\Resources\Pages\EditRecord;
+use Filament\Support\Enums\Width;
 use Illuminate\Support\Facades\DB;
 
 class EditManualCategory extends EditRecord
 {
     protected static string $resource = ManualCategoryResource::class;
+
+    protected Width|string|null $maxContentWidth = Width::Full;
 
     protected function getHeaderActions(): array
     {

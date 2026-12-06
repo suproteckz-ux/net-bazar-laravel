@@ -8,10 +8,13 @@ use App\Services\Seo\SeoGenerationService;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\EditRecord;
+use Filament\Support\Enums\Width;
 
 class EditCategory extends EditRecord
 {
     protected static string $resource = CategoryResource::class;
+
+    protected Width|string|null $maxContentWidth = Width::Full;
 
     protected function mutateFormDataBeforeFill(array $data): array
     {

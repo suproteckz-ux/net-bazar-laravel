@@ -4,11 +4,14 @@ namespace App\Filament\Resources\ManualCategoryResource\Pages;
 
 use App\Filament\Resources\ManualCategoryResource;
 use Filament\Resources\Pages\CreateRecord;
+use Filament\Support\Enums\Width;
 use Illuminate\Support\Facades\DB;
 
 class CreateManualCategory extends CreateRecord
 {
     protected static string $resource = ManualCategoryResource::class;
+
+    protected Width|string|null $maxContentWidth = Width::Full;
 
     protected function afterCreate(): void
     {

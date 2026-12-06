@@ -124,14 +124,26 @@ class SeoGenerationBatchResource extends Resource
             ->actions([
                 // Set a pilot limit — batch pauses after N successes for quality review
                 Action::make('set_pilot')
-                    ->label('Пилот: 10 товаров')
+                    ->label(fn ($record) => $record->type === 'category'
+                        ? 'Пилот: 5 категорий'
+                        : 'Пилот: 10 товаров'
+                    )
                     ->icon('heroicon-o-beaker')
                     ->color('info')
                     ->requiresConfirmation()
-                    ->modalHeading('Включить пилотный режим (10 товаров)?')
-                    ->modalDescription('Задание обработает 10 товаров и автоматически встанет на паузу для проверки качества. Затем нажмите «Возобновить» чтобы продолжить с оставшимися.')
+                    ->modalHeading(fn ($record) => $record->type === 'category'
+                        ? 'Включить пилотный режим (5 категорий)?'
+                        : 'Включить пилотный режим (10 товаров)?'
+                    )
+                    ->modalDescription(fn ($record) => $record->type === 'category'
+                        ? 'Задание обработает 5 категорий и автоматически встанет на паузу для проверки качества. Затем нажмите «Возобновить» чтобы продолжить с оставшимися.'
+                        : 'Задание обработает 10 товаров и автоматически встанет на паузу для проверки качества. Затем нажмите «Возобновить» чтобы продолжить с оставшимися.'
+                    )
                     ->visible(fn ($record) => in_array($record->status, ['pending', 'running']) && !$record->pilot_limit)
-                    ->action(fn ($record) => $record->update(['pilot_limit' => 10, 'status' => 'running'])),
+                    ->action(fn ($record) => $record->update([
+                        'pilot_limit' => $record->type === 'category' ? 5 : 10,
+                        'status'      => 'running',
+                    ])),
 
                 // Resume a paused batch — clears pilot limit and resumes processing
                 Action::make('resume')

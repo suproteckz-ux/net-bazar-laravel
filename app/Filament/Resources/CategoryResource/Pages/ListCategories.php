@@ -5,20 +5,75 @@ namespace App\Filament\Resources\CategoryResource\Pages;
 use App\Filament\Resources\CategoryResource;
 use App\Jobs\GenerateCategorySeoJob;
 use App\Models\SeoGenerationBatch;
+use App\Services\Seo\SeoGenerationService;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ListRecords;
+use Filament\Support\Enums\Width;
 use Illuminate\Support\Facades\DB;
 
 class ListCategories extends ListRecords
 {
     protected static string $resource = CategoryResource::class;
 
+    protected Width|string|null $maxContentWidth = Width::Full;
+
     protected function getHeaderActions(): array
     {
         return [
+            Action::make('publish_all_drafts')
+                ->label('Опубликовать все проверенные черновики')
+                ->icon('heroicon-o-cloud-arrow-up')
+                ->color('success')
+                ->modalHeading('Опубликовать все проверенные черновики?')
+                ->modalDescription(function () {
+                    $draftCount = DB::table('kaspi_category_overrides')
+                        ->whereNotNull('draft_seo_title')->where('draft_seo_title', '!=', '')
+                        ->count();
+                    $blockingCount = DB::table('kaspi_category_overrides')
+                        ->whereNotNull('draft_seo_title')->where('draft_seo_title', '!=', '')
+                        ->where('has_blocking_warnings', true)
+                        ->count();
+                    $publishable = $draftCount - $blockingCount;
+                    return "Черновиков: {$draftCount}. С блокирующими предупреждениями (пропустим): {$blockingCount}. Будет опубликовано: {$publishable}.";
+                })
+                ->modalSubmitActionLabel('Опубликовать')
+                ->action(function (): void {
+                    $drafts = DB::table('kaspi_category_overrides')
+                        ->whereNotNull('draft_seo_title')->where('draft_seo_title', '!=', '')
+                        ->where('has_blocking_warnings', false)
+                        ->pluck('category_id');
+
+                    if ($drafts->isEmpty()) {
+                        Notification::make()
+                            ->title('Нет черновиков для публикации')
+                            ->body('Не найдено проверенных черновиков без блокирующих предупреждений.')
+                            ->warning()
+                            ->send();
+                        return;
+                    }
+
+                    $service = app(SeoGenerationService::class);
+                    $published = 0;
+                    $failed = 0;
+
+                    foreach ($drafts as $categoryId) {
+                        try {
+                            $service->publishCategoryDraft($categoryId);
+                            $published++;
+                        } catch (\Throwable) {
+                            $failed++;
+                        }
+                    }
+
+                    Notification::make()
+                        ->title("Опубликовано: {$published} категорий" . ($failed ? ", ошибок: {$failed}" : ''))
+                        ->color($failed > 0 ? 'warning' : 'success')
+                        ->send();
+                }),
+
             Action::make('mass_generate_seo')
                 ->label('Генерировать SEO категорий')
                 ->icon('heroicon-o-sparkles')
