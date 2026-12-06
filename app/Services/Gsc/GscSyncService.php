@@ -97,9 +97,30 @@ class GscSyncService
         return $log->fresh();
     }
 
+    /**
+     * Paginates through all GSC API rows using startRow.
+     * GSC returns fewer than ROW_LIMIT rows on the last page, terminating the loop.
+     */
+    private function fetchAllRows(GscSetting $setting, array $payload): array
+    {
+        $allRows  = [];
+        $startRow = 0;
+        do {
+            $result = $this->api->querySearchAnalytics($setting, [
+                ...$payload,
+                'startRow' => $startRow,
+            ]);
+            $rows      = $result['rows'] ?? [];
+            $allRows   = array_merge($allRows, $rows);
+            $startRow += count($rows);
+        } while (count($rows) === self::ROW_LIMIT);
+
+        return $allRows;
+    }
+
     private function syncDaily(GscSetting $setting, string $dateFrom, string $dateTo): int
     {
-        $result = $this->api->querySearchAnalytics($setting, [
+        $rows = $this->fetchAllRows($setting, [
             'startDate'  => $dateFrom,
             'endDate'    => $dateTo,
             'dimensions' => ['date'],
@@ -107,7 +128,7 @@ class GscSyncService
         ]);
 
         $count = 0;
-        foreach ($result['rows'] ?? [] as $row) {
+        foreach ($rows as $row) {
             DB::table('gsc_daily_stats')->upsert([
                 'gsc_setting_id' => $setting->id,
                 'date'           => $row['keys'][0],
@@ -125,7 +146,7 @@ class GscSyncService
 
     private function syncPages(GscSetting $setting, string $dateFrom, string $dateTo): int
     {
-        $result = $this->api->querySearchAnalytics($setting, [
+        $rows = $this->fetchAllRows($setting, [
             'startDate'  => $dateFrom,
             'endDate'    => $dateTo,
             'dimensions' => ['date', 'page'],
@@ -133,7 +154,7 @@ class GscSyncService
         ]);
 
         $count = 0;
-        foreach ($result['rows'] ?? [] as $row) {
+        foreach ($rows as $row) {
             [$date, $page] = $row['keys'];
             try {
                 $entity = $this->urlResolver->resolve($page);
@@ -163,7 +184,7 @@ class GscSyncService
 
     private function syncQueries(GscSetting $setting, string $dateFrom, string $dateTo): int
     {
-        $result = $this->api->querySearchAnalytics($setting, [
+        $rows = $this->fetchAllRows($setting, [
             'startDate'  => $dateFrom,
             'endDate'    => $dateTo,
             'dimensions' => ['date', 'query'],
@@ -171,7 +192,7 @@ class GscSyncService
         ]);
 
         $count = 0;
-        foreach ($result['rows'] ?? [] as $row) {
+        foreach ($rows as $row) {
             [$date, $query] = $row['keys'];
             $queryKey = substr($query, 0, 700);
 
@@ -193,7 +214,7 @@ class GscSyncService
 
     private function syncCountries(GscSetting $setting, string $dateFrom, string $dateTo): int
     {
-        $result = $this->api->querySearchAnalytics($setting, [
+        $rows = $this->fetchAllRows($setting, [
             'startDate'  => $dateFrom,
             'endDate'    => $dateTo,
             'dimensions' => ['date', 'country'],
@@ -201,7 +222,7 @@ class GscSyncService
         ]);
 
         $count = 0;
-        foreach ($result['rows'] ?? [] as $row) {
+        foreach ($rows as $row) {
             [$date, $country] = $row['keys'];
 
             DB::table('gsc_country_stats')->upsert([
@@ -222,7 +243,7 @@ class GscSyncService
 
     private function syncDevices(GscSetting $setting, string $dateFrom, string $dateTo): int
     {
-        $result = $this->api->querySearchAnalytics($setting, [
+        $rows = $this->fetchAllRows($setting, [
             'startDate'  => $dateFrom,
             'endDate'    => $dateTo,
             'dimensions' => ['date', 'device'],
@@ -230,7 +251,7 @@ class GscSyncService
         ]);
 
         $count = 0;
-        foreach ($result['rows'] ?? [] as $row) {
+        foreach ($rows as $row) {
             [$date, $device] = $row['keys'];
 
             DB::table('gsc_device_stats')->upsert([

@@ -434,4 +434,89 @@ PEM;
 
         $this->assertSame('completed', $log->status, 'Sync must complete even when page URL cannot be resolved');
     }
+
+    // ─── Pagination (NB-SEO-08.1.2) ─────────────────────────────────────────
+
+    public function test_sync_sends_startRow_in_all_api_requests(): void
+    {
+        $setting = $this->makeSetting();
+        $this->stubAuth();
+
+        Http::fake([
+            'https://www.googleapis.com/webmasters/v3/sites/*' => Http::response(['rows' => []], 200),
+        ]);
+
+        app(GscSyncService::class)->runIncrementalSync($setting);
+
+        // Every request must carry startRow (initially 0) for the pagination loop to work
+        Http::assertSent(function ($request) {
+            $body = json_decode($request->body(), true);
+            return array_key_exists('startRow', $body);
+        });
+    }
+
+    public function test_sync_requests_second_page_when_first_is_full(): void
+    {
+        $setting = $this->makeSetting();
+        $this->stubAuth();
+
+        $startRowsSeen = [];
+
+        Http::fake([
+            'https://www.googleapis.com/webmasters/v3/sites/*' => function ($request) use (&$startRowsSeen) {
+                $body = json_decode($request->body(), true);
+                $dims = $body['dimensions'] ?? [];
+
+                if ($dims === ['date', 'query']) {
+                    $startRow = (int) ($body['startRow'] ?? 0);
+                    $startRowsSeen[] = $startRow;
+
+                    if ($startRow === 0) {
+                        // Return exactly ROW_LIMIT (25000) rows to trigger a second-page request
+                        $rows = [];
+                        for ($i = 0; $i < 25000; $i++) {
+                            $rows[] = [
+                                'keys'        => ['2026-01-01', "q{$i}"],
+                                'clicks'      => 1,
+                                'impressions' => 2,
+                                'ctr'         => 0.5,
+                                'position'    => 5.0,
+                            ];
+                        }
+                        return Http::response(['rows' => $rows], 200);
+                    }
+
+                    // Second page (startRow === 25000): empty → loop exits
+                    return Http::response(['rows' => []], 200);
+                }
+
+                return Http::response(['rows' => []], 200);
+            },
+        ]);
+
+        $log = app(GscSyncService::class)->runIncrementalSync($setting);
+
+        $this->assertSame('completed', $log->status);
+        $this->assertContains(25000, $startRowsSeen, 'Must request second page at startRow=25000 after full first page');
+    }
+
+    // ─── Widget event listeners (NB-SEO-08.1.2) ─────────────────────────────
+
+    public function test_gsc_stats_widget_declares_period_listener(): void
+    {
+        $method = new \ReflectionMethod(\App\Filament\Widgets\GscStatsWidget::class, 'updatePeriod');
+        $attrs  = $method->getAttributes(\Livewire\Attributes\On::class);
+
+        $this->assertNotEmpty($attrs, 'GscStatsWidget::updatePeriod must declare #[On] attribute');
+        $this->assertSame(['gscPeriodChanged'], $attrs[0]->getArguments(), 'Must listen for gscPeriodChanged event');
+    }
+
+    public function test_gsc_clicks_chart_widget_declares_period_listener(): void
+    {
+        $method = new \ReflectionMethod(\App\Filament\Widgets\GscClicksChartWidget::class, 'updatePeriod');
+        $attrs  = $method->getAttributes(\Livewire\Attributes\On::class);
+
+        $this->assertNotEmpty($attrs, 'GscClicksChartWidget::updatePeriod must declare #[On] attribute');
+        $this->assertSame(['gscPeriodChanged'], $attrs[0]->getArguments(), 'Must listen for gscPeriodChanged event');
+    }
 }

@@ -5,15 +5,24 @@ namespace App\Filament\Widgets;
 use App\Models\GscSetting;
 use Filament\Widgets\ChartWidget;
 use Illuminate\Support\Facades\DB;
+use Livewire\Attributes\On;
 
 class GscClicksChartWidget extends ChartWidget
 {
-    protected static ?string $heading = 'Клики и показы по дням';
+    // ChartWidget in Filament 4 declares $heading as non-static — must match
+    protected ?string $heading = 'Клики и показы по дням';
     protected static bool $isLazy = false;
     protected int | string | array $columnSpan = 'full';
 
     public string $dateFrom = '';
     public string $dateTo   = '';
+
+    #[On('gscPeriodChanged')]
+    public function updatePeriod(string $dateFrom, string $dateTo): void
+    {
+        $this->dateFrom = $dateFrom;
+        $this->dateTo   = $dateTo;
+    }
 
     protected function getData(): array
     {

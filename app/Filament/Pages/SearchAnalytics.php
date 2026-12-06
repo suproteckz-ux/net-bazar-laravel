@@ -5,22 +5,21 @@ namespace App\Filament\Pages;
 use App\Filament\Widgets\GscClicksChartWidget;
 use App\Filament\Widgets\GscStatsWidget;
 use App\Models\GscSetting;
+use Carbon\Carbon;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Select;
 use Filament\Pages\Page;
-use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Tabs;
 use Filament\Schemas\Schema;
 use Filament\Support\Enums\Width;
-use Filament\Tables\Columns\TextColumn;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\HtmlString;
 
 class SearchAnalytics extends Page
 {
     protected static \BackedEnum|string|null $navigationIcon = 'heroicon-o-presentation-chart-line';
-    protected static ?string $navigationLabel = 'Аналитика поиска';
+    protected static ?string $navigationLabel = 'Поисковая аналитика';
     protected static ?int    $navigationSort  = 11;
 
     protected Width|string|null $maxContentWidth = Width::Full;
@@ -29,6 +28,32 @@ class SearchAnalytics extends Page
     public string $dateFrom = '';
     public string $dateTo   = '';
 
+    // ── Filament widget API ──────────────────────────────────────────────────
+
+    protected function getHeaderWidgets(): array
+    {
+        return [
+            GscStatsWidget::class,
+            GscClicksChartWidget::class,
+        ];
+    }
+
+    public function getHeaderWidgetsColumns(): int
+    {
+        return 1;
+    }
+
+    /** Initial data passed to each header widget on mount. */
+    public function getWidgetData(): array
+    {
+        return [
+            'dateFrom' => $this->dateFrom,
+            'dateTo'   => $this->dateTo,
+        ];
+    }
+
+    // ── Page metadata ────────────────────────────────────────────────────────
+
     public function getTitle(): string { return 'Аналитика поиска (GSC)'; }
 
     public static function getNavigationGroup(): string|\UnitEnum|null
@@ -36,26 +61,66 @@ class SearchAnalytics extends Page
         return 'SEO и продвижение';
     }
 
+    // ── Period management ────────────────────────────────────────────────────
+
     public function mount(): void
     {
-        $this->applyPeriod();
+        $this->applyPeriod(dispatch: false);
     }
 
-    public function applyPeriod(): void
+    public function applyPeriod(bool $dispatch = true): void
     {
         if ($this->period === 'custom') {
-            // dateFrom/dateTo set manually
+            if ($dispatch && $this->dateFrom && $this->dateTo) {
+                $this->dispatch('gscPeriodChanged', dateFrom: $this->dateFrom, dateTo: $this->dateTo);
+            }
             return;
         }
-        $days = (int) $this->period;
-        $this->dateTo   = now()->subDays(2)->toDateString();
-        $this->dateFrom = now()->subDays($days + 2)->toDateString();
+
+        if ($this->period === 'all') {
+            $setting = GscSetting::active();
+            if ($setting) {
+                try {
+                    $this->dateFrom = DB::table('gsc_daily_stats')->where('gsc_setting_id', $setting->id)->min('date')
+                        ?? now()->subMonths(16)->toDateString();
+                    $this->dateTo   = DB::table('gsc_daily_stats')->where('gsc_setting_id', $setting->id)->max('date')
+                        ?? now()->subDays(2)->toDateString();
+                } catch (\Throwable) {
+                    $this->dateFrom = now()->subMonths(16)->toDateString();
+                    $this->dateTo   = now()->subDays(2)->toDateString();
+                }
+            }
+        } else {
+            $days = max(1, (int) $this->period);
+            $this->dateTo   = now()->subDays(2)->toDateString();
+            $this->dateFrom = now()->subDays($days + 1)->toDateString();
+        }
+
+        if ($dispatch) {
+            $this->dispatch('gscPeriodChanged', dateFrom: $this->dateFrom, dateTo: $this->dateTo);
+        }
     }
 
     public function updatedPeriod(): void
     {
-        $this->applyPeriod();
+        $this->applyPeriod(dispatch: true);
     }
+
+    public function updatedDateFrom(): void
+    {
+        if ($this->period === 'custom' && $this->dateFrom && $this->dateTo) {
+            $this->dispatch('gscPeriodChanged', dateFrom: $this->dateFrom, dateTo: $this->dateTo);
+        }
+    }
+
+    public function updatedDateTo(): void
+    {
+        if ($this->period === 'custom' && $this->dateFrom && $this->dateTo) {
+            $this->dispatch('gscPeriodChanged', dateFrom: $this->dateFrom, dateTo: $this->dateTo);
+        }
+    }
+
+    // ── Page content ─────────────────────────────────────────────────────────
 
     public function content(Schema $schema): Schema
     {
@@ -64,55 +129,60 @@ class SearchAnalytics extends Page
         if (!$setting) {
             return $schema->components([
                 Section::make('GSC не настроен')
-                    ->description('Перейдите в раздел «Настройки GSC» для настройки Google Search Console.')
+                    ->description('Перейдите в «Настройки GSC» и подключите Google Search Console.')
                     ->schema([]),
             ]);
         }
 
         return $schema->components([
+            // Alpine gscTable helper — defined once, persisted by wire:ignore
+            \Filament\Forms\Components\Placeholder::make('gsc_table_fn')
+                ->label('')->hiddenLabel()
+                ->content(fn () => $this->gscTableFnScript())
+                ->columnSpanFull(),
+
             // Period selector
             Section::make('Период')
                 ->schema([
                     Select::make('period')
                         ->label('Период')
                         ->options([
-                            '7'   => 'Последние 7 дней',
-                            '28'  => 'Последние 28 дней',
-                            '90'  => 'Последние 90 дней',
-                            '365' => 'Последние 12 месяцев',
+                            '7'    => 'Последние 7 дней',
+                            '28'   => 'Последние 28 дней',
+                            '90'   => 'Последние 90 дней',
+                            '180'  => 'Последние 6 месяцев',
+                            '365'  => 'Последние 12 месяцев',
+                            'all'  => 'Все данные',
+                            'custom' => 'Произвольный',
                         ])
                         ->default('28')
                         ->live()
                         ->afterStateUpdated(fn () => $this->applyPeriod()),
+                    DatePicker::make('dateFrom')
+                        ->label('С')
+                        ->hidden(fn () => $this->period !== 'custom')
+                        ->live()
+                        ->afterStateUpdated(fn () => $this->updatedDateFrom()),
+                    DatePicker::make('dateTo')
+                        ->label('По')
+                        ->hidden(fn () => $this->period !== 'custom')
+                        ->live()
+                        ->afterStateUpdated(fn () => $this->updatedDateTo()),
+                    \Filament\Forms\Components\Placeholder::make('period_info')
+                        ->label('')
+                        ->content(fn () => $this->renderStatusBar($setting))
+                        ->columnSpanFull(),
                 ])
-                ->columns(3),
+                ->columns(4),
 
-            // KPI stats widget placeholder
-            Section::make('Итоги за период')
-                ->schema([
-                    \Filament\Forms\Components\Placeholder::make('kpi')
-                        ->label('')
-                        ->content(fn () => $this->renderKpi($setting))
-                        ->columnSpanFull(),
-                ]),
-
-            // Chart section
-            Section::make('Динамика кликов и показов')
-                ->schema([
-                    \Filament\Forms\Components\Placeholder::make('chart_notice')
-                        ->label('')
-                        ->content(fn () => $this->renderChartHtml($setting))
-                        ->columnSpanFull(),
-                ]),
-
-            // Tabs: Queries / Pages / Countries+Devices / Sync log
+            // Data tabs
             Tabs::make('analytics_tabs')
                 ->tabs([
                     Tabs\Tab::make('Запросы')
                         ->schema([
                             \Filament\Forms\Components\Placeholder::make('queries_table')
                                 ->label('')
-                                ->content(fn () => $this->renderQueriesTable($setting))
+                                ->content(fn () => $this->renderQueriesSection($setting))
                                 ->columnSpanFull(),
                         ]),
 
@@ -120,177 +190,412 @@ class SearchAnalytics extends Page
                         ->schema([
                             \Filament\Forms\Components\Placeholder::make('pages_table')
                                 ->label('')
-                                ->content(fn () => $this->renderPagesTable($setting))
+                                ->content(fn () => $this->renderPagesSection($setting))
                                 ->columnSpanFull(),
                         ]),
 
-                    Tabs\Tab::make('Страны и устройства')
+                    Tabs\Tab::make('Страны')
                         ->schema([
-                            Grid::make(2)->schema([
-                                \Filament\Forms\Components\Placeholder::make('countries_table')
-                                    ->label('По странам')
-                                    ->content(fn () => $this->renderCountriesTable($setting)),
-                                \Filament\Forms\Components\Placeholder::make('devices_table')
-                                    ->label('По устройствам')
-                                    ->content(fn () => $this->renderDevicesTable($setting)),
-                            ]),
+                            \Filament\Forms\Components\Placeholder::make('countries_table')
+                                ->label('')
+                                ->content(fn () => $this->renderCountriesSection($setting))
+                                ->columnSpanFull(),
+                        ]),
+
+                    Tabs\Tab::make('Устройства')
+                        ->schema([
+                            \Filament\Forms\Components\Placeholder::make('devices_table')
+                                ->label('')
+                                ->content(fn () => $this->renderDevicesSection($setting))
+                                ->columnSpanFull(),
                         ]),
 
                     Tabs\Tab::make('Журнал синков')
                         ->schema([
                             \Filament\Forms\Components\Placeholder::make('sync_log')
                                 ->label('')
-                                ->content(fn () => $this->renderSyncLog($setting))
+                                ->content(fn () => $this->renderSyncLogSection($setting))
                                 ->columnSpanFull(),
                         ]),
                 ]),
         ]);
     }
 
-    private function renderKpi(GscSetting $setting): HtmlString
+    // ── Status bar ───────────────────────────────────────────────────────────
+
+    private function renderStatusBar(GscSetting $setting): HtmlString
     {
         try {
-            $totals = DB::table('gsc_daily_stats')
+            $lastSync = DB::table('gsc_sync_logs')
+                ->where('gsc_setting_id', $setting->id)
+                ->where('status', 'completed')
+                ->orderByDesc('id')
+                ->first(['completed_at', 'rows_imported', 'type']);
+
+            $lastDataDate = DB::table('gsc_daily_stats')
+                ->where('gsc_setting_id', $setting->id)
+                ->max('date');
+
+            $totalRows = DB::table('gsc_daily_stats')
                 ->where('gsc_setting_id', $setting->id)
                 ->whereBetween('date', [$this->dateFrom, $this->dateTo])
-                ->selectRaw('SUM(clicks) as clicks, SUM(impressions) as impressions')
-                ->first();
-
-            $clicks      = (int) ($totals?->clicks ?? 0);
-            $impressions = (int) ($totals?->impressions ?? 0);
-            $ctr         = $impressions > 0 ? round($clicks / $impressions * 100, 2) : 0.0;
-
-            $avgPos = DB::table('gsc_daily_stats')
-                ->where('gsc_setting_id', $setting->id)
-                ->whereBetween('date', [$this->dateFrom, $this->dateTo])
-                ->whereRaw('impressions > 0')
-                ->selectRaw('SUM(position * impressions) / SUM(impressions) as avg_pos')
-                ->value('avg_pos');
-            $avgPos = $avgPos ? round((float) $avgPos, 1) : '—';
-
+                ->count();
         } catch (\Throwable) {
-            $clicks = $impressions = 0;
-            $ctr = 0.0;
-            $avgPos = '—';
+            $lastSync = null;
+            $lastDataDate = null;
+            $totalRows = 0;
         }
 
-        $card = fn (string $label, string $value, string $bg, string $fg) =>
-            "<div style=\"background:{$bg};border-radius:0.5rem;padding:1rem;text-align:center;min-width:0\">" .
-            "<div style=\"font-size:1.5rem;font-weight:700;color:{$fg}\">{$value}</div>" .
-            "<div style=\"font-size:0.875rem;color:#6b7280;margin-top:0.25rem\">{$label}</div></div>";
+        $syncText = $lastSync
+            ? Carbon::parse($lastSync->completed_at)->format('d.m.Y H:i')
+              . ' (' . ($lastSync->type === 'initial' ? 'полный' : 'инкрем.') . ')'
+              . ', ' . number_format((int)$lastSync->rows_imported, 0, '.', ' ') . ' строк'
+            : 'нет данных';
 
-        return new HtmlString(
-            '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:1rem">' .
-            $card('Клики', number_format($clicks, 0, '.', ' '), '#f0fdf4', '#15803d') .
-            $card('Показы', number_format($impressions, 0, '.', ' '), '#eff6ff', '#1d4ed8') .
-            $card('CTR', $ctr . '%', '#fefce8', '#854d0e') .
-            $card('Средняя позиция', (string) $avgPos, '#faf5ff', '#7e22ce') .
-            '</div>'
-        );
+        $dataFresh = $lastDataDate
+            ? Carbon::parse($lastDataDate)->format('d.m.Y')
+            : '—';
+
+        $period = $this->dateFrom && $this->dateTo
+            ? Carbon::parse($this->dateFrom)->format('d.m.Y') . ' — ' . Carbon::parse($this->dateTo)->format('d.m.Y')
+            : '—';
+
+        $items = [
+            ['Сайт', htmlspecialchars($setting->site_url ?? '—', ENT_QUOTES)],
+            ['Период', $period],
+            ['Строк в периоде', number_format($totalRows, 0, '.', ' ')],
+            ['Последний синк', $syncText],
+            ['Последние данные', $dataFresh],
+        ];
+
+        $html = '<div style="display:flex;flex-wrap:wrap;gap:1rem;font-size:0.8125rem;color:#6b7280">';
+        foreach ($items as [$label, $value]) {
+            $html .= "<span><strong style=\"color:#374151\">{$label}:</strong>&nbsp;{$value}</span>";
+        }
+        $html .= '</div>';
+
+        return new HtmlString($html);
     }
 
-    private function renderChartHtml(GscSetting $setting): HtmlString
+    // ── Alpine table JS helper (defined once per page render) ─────────────
+
+    private function gscTableFnScript(): HtmlString
     {
-        try {
-            $rows = DB::table('gsc_daily_stats')
-                ->where('gsc_setting_id', $setting->id)
-                ->whereBetween('date', [$this->dateFrom, $this->dateTo])
-                ->orderBy('date')
-                ->get(['date', 'clicks', 'impressions']);
-        } catch (\Throwable) {
-            $rows = collect();
-        }
-
-        if ($rows->isEmpty()) {
-            return new HtmlString('<span class="text-sm text-gray-400">Нет данных за выбранный период. Запустите синхронизацию.</span>');
-        }
-
-        $labels      = $rows->pluck('date')->map(fn ($d) => substr($d, 5))->toJson();
-        $clicks      = $rows->pluck('clicks')->toJson();
-        $impressions = $rows->pluck('impressions')->toJson();
-
-        $id   = 'gsc-chart-' . uniqid();
-        $fn   = 'gscInit' . str_replace('-', '', str_replace('gsc-chart-', '', $id));
-        return new HtmlString(<<<HTML
+        return new HtmlString(<<<'HTML'
+<div id="gsc-table-fn-def" wire:ignore>
 <script>
-function {$fn}(attempt) {
-  attempt = attempt || 0;
-  if (typeof Chart === 'undefined') {
-    if (attempt < 40) setTimeout(function(){ {$fn}(attempt + 1); }, 100);
-    return;
-  }
-  var el = document.getElementById('{$id}');
-  if (!el) return;
-  if (el._gscChart) { el._gscChart.destroy(); }
-  el._gscChart = new Chart(el, {
-    type: 'line',
-    data: {
-      labels: {$labels},
-      datasets: [
-        {label:'Клики',data:{$clicks},borderColor:'#22c55e',backgroundColor:'rgba(34,197,94,0.1)',tension:0.3,fill:true},
-        {label:'Показы',data:{$impressions},borderColor:'#3b82f6',backgroundColor:'rgba(59,130,246,0.08)',tension:0.3,fill:true,yAxisID:'impressions'}
-      ]
-    },
-    options: {
-      responsive:true,maintainAspectRatio:false,
-      scales:{y:{beginAtZero:true,position:'left'},impressions:{beginAtZero:true,position:'right',grid:{drawOnChartArea:false}}}
-    }
-  });
+if (!window.gscTable) {
+  window.gscTable = function(cfg) {
+    return {
+      rows: cfg.rows||[], headers: cfg.headers||[],
+      search:'', sortCol:cfg.sc||null, sortDir:cfg.sd||'desc',
+      perPage:25, page:1,
+      minImpr:0, minPos:0, maxPos:999, minCtr:0,
+
+      get filteredRows() {
+        var r = this.rows;
+        if (this.minImpr>0) r=r.filter(function(x){return+(x.impr||0)>=this.minImpr;}.bind(this));
+        if (this.minPos>0)  r=r.filter(function(x){return+(x.pos||0)>=this.minPos;}.bind(this));
+        if (this.maxPos<999) r=r.filter(function(x){return+(x.pos||0)<=this.maxPos;}.bind(this));
+        if (this.minCtr>0)  r=r.filter(function(x){return+(x.ctr||0)>=this.minCtr;}.bind(this));
+        var q=this.search.toLowerCase().trim();
+        if (q) r=r.filter(function(row){
+          return Object.values(row).some(function(v){return String(v||'').toLowerCase().indexOf(q)!==-1;});
+        });
+        if (this.sortCol) {
+          var col=this.sortCol, d=this.sortDir==='asc'?1:-1;
+          r=r.slice().sort(function(a,b){
+            var va=a[col]!=null?a[col]:0, vb=b[col]!=null?b[col]:0;
+            if(typeof va==='number'&&typeof vb==='number') return (va-vb)*d;
+            return String(va).localeCompare(String(vb),'ru')*d;
+          });
+        }
+        return r;
+      },
+      get paged()      { var s=(this.page-1)*this.perPage; return this.filteredRows.slice(s,s+this.perPage); },
+      get totalPages() { return Math.max(1,Math.ceil(this.filteredRows.length/this.perPage)); },
+      get total()      { return this.filteredRows.length; },
+      sort: function(col) {
+        if(this.sortCol===col) this.sortDir=this.sortDir==='asc'?'desc':'asc';
+        else { this.sortCol=col; this.sortDir='desc'; }
+        this.page=1;
+      },
+      doSearch: function() { this.page=1; },
+      csv: function(fn) {
+        var r=this.filteredRows;
+        var hs=this.headers.map(function(h){return'"'+h.label.replace(/"/g,'""')+'"';}).join(',');
+        var rows=r.map(function(row){
+          return this.headers.map(function(h){
+            var v=row[h.dk||h.key]; return'"'+String(v!=null?v:'').replace(/"/g,'""')+'"';
+          }.bind(this)).join(',');
+        }.bind(this));
+        var a=document.createElement('a');
+        a.href='data:text/csv;charset=utf-8,%EF%BB%BF'+encodeURIComponent(hs+'\n'+rows.join('\n'));
+        a.download=(fn||'export')+'.csv';
+        document.body.appendChild(a); a.click(); a.remove();
+      },
+    };
+  };
 }
 </script>
-<div x-data x-init="{$fn}()" style="position:relative;height:280px">
-  <canvas id="{$id}"></canvas>
 </div>
 HTML);
     }
 
-    private function renderQueriesTable(GscSetting $setting): HtmlString
+    // ── Generic Alpine table renderer ─────────────────────────────────────
+
+    /**
+     * @param array[] $headers  Each: [key, label, num?, dk?, tr?]  (dk = display key override)
+     * @param array[] $rows     Pre-formatted rows; numeric sort keys + optional dk display keys
+     * @param string  $wireKey  Changes on period change to force Alpine re-init
+     * @param array   $opts     showSearch, showCsv, csvFilename, showFilters, showPagination
+     */
+    private function alpineTable(
+        array $headers,
+        array $rows,
+        string $wireKey,
+        array $opts = [],
+    ): HtmlString {
+        $showSearch    = $opts['search']    ?? true;
+        $showCsv       = $opts['csv']       ?? false;
+        $csvFilename   = $opts['csvFile']   ?? 'gsc-export';
+        $showFilters   = $opts['filters']   ?? false;
+        $showPagination = $opts['paging']   ?? true;
+        $defaultSort   = $opts['sc']        ?? null;
+        $defaultDir    = $opts['sd']        ?? 'desc';
+
+        $cfg = json_encode([
+            'rows'    => array_values($rows),
+            'headers' => array_values($headers),
+            'sc'      => $defaultSort,
+            'sd'      => $defaultDir,
+        ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_UNESCAPED_UNICODE);
+
+        $csvBtn = $showCsv
+            ? "<button @click=\"csv('{$csvFilename}')\" style=\"padding:0.375rem 0.75rem;background:#f3f4f6;border:1px solid #d1d5db;border-radius:0.375rem;font-size:0.8125rem;cursor:pointer\">↓ CSV</button>"
+            : '';
+
+        $searchBar = $showSearch ? <<<HTML
+  <div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.75rem;flex-wrap:wrap">
+    <input type="text" x-model.debounce.400ms="search" @input="doSearch()"
+           placeholder="Поиск..."
+           style="flex:1;min-width:200px;padding:0.375rem 0.75rem;border:1px solid #d1d5db;border-radius:0.375rem;font-size:0.875rem">
+    <select x-model.number="perPage" @change="page=1"
+            style="padding:0.375rem 0.5rem;border:1px solid #d1d5db;border-radius:0.375rem;font-size:0.875rem">
+      <option value="25">25 / стр.</option>
+      <option value="50">50 / стр.</option>
+      <option value="100">100 / стр.</option>
+    </select>
+    <span style="font-size:0.75rem;color:#6b7280;white-space:nowrap" x-text="total+' строк'"></span>
+    {$csvBtn}
+  </div>
+HTML : '';
+
+        $filtersHtml = $showFilters ? <<<'HTML'
+  <div style="display:flex;align-items:center;gap:1rem;margin-bottom:0.75rem;flex-wrap:wrap;font-size:0.8125rem;color:#6b7280">
+    <label style="display:flex;align-items:center;gap:0.375rem">Мин. показов:
+      <input type="number" x-model.number="minImpr" min="0" @input="page=1"
+             style="width:70px;padding:0.25rem 0.5rem;border:1px solid #d1d5db;border-radius:0.25rem"></label>
+    <label style="display:flex;align-items:center;gap:0.375rem">Позиция от:
+      <input type="number" x-model.number="minPos" min="0" max="100" step="0.1" @input="page=1"
+             style="width:60px;padding:0.25rem 0.5rem;border:1px solid #d1d5db;border-radius:0.25rem"></label>
+    <label style="display:flex;align-items:center;gap:0.375rem">до:
+      <input type="number" x-model.number="maxPos" min="0" max="999" step="0.1" @input="page=1"
+             style="width:60px;padding:0.25rem 0.5rem;border:1px solid #d1d5db;border-radius:0.25rem"></label>
+    <label style="display:flex;align-items:center;gap:0.375rem">Мин. CTR %:
+      <input type="number" x-model.number="minCtr" min="0" max="100" step="0.1" @input="page=1"
+             style="width:60px;padding:0.25rem 0.5rem;border:1px solid #d1d5db;border-radius:0.25rem"></label>
+    <button @click="minImpr=0;minPos=0;maxPos=999;minCtr=0;page=1"
+            style="padding:0.25rem 0.5rem;border:1px solid #d1d5db;border-radius:0.25rem;cursor:pointer;background:#fff">Сброс</button>
+  </div>
+HTML : '';
+
+        $pagination = $showPagination ? <<<'HTML'
+  <div x-show="totalPages>1" style="display:flex;align-items:center;justify-content:space-between;margin-top:0.75rem">
+    <button @click="page=Math.max(1,page-1)" :disabled="page===1"
+            :style="page===1?'opacity:0.4;cursor:default':''"
+            style="padding:0.375rem 0.75rem;border:1px solid #d1d5db;border-radius:0.375rem;cursor:pointer;font-size:0.875rem">← Назад</button>
+    <span style="font-size:0.875rem;color:#6b7280" x-text="'Стр. '+page+' из '+totalPages+' ('+total+' строк)'"></span>
+    <button @click="page=Math.min(totalPages,page+1)" :disabled="page===totalPages"
+            :style="page===totalPages?'opacity:0.4;cursor:default':''"
+            style="padding:0.375rem 0.75rem;border:1px solid #d1d5db;border-radius:0.375rem;cursor:pointer;font-size:0.875rem">Вперёд →</button>
+  </div>
+HTML : '';
+
+        return new HtmlString(<<<HTML
+<div wire:key="{$wireKey}">
+<div x-data='gscTable({$cfg})'>
+{$searchBar}
+{$filtersHtml}
+<div style="overflow-x:auto;border:1px solid #e5e7eb;border-radius:0.5rem">
+  <table style="width:100%;border-collapse:collapse">
+    <thead style="background:#f9fafb">
+      <tr>
+        <template x-for="h in headers" :key="h.key">
+          <th @click="sort(h.key)"
+              :style="'padding:0.625rem 0.75rem;font-size:0.75rem;font-weight:600;color:#374151;text-transform:uppercase;cursor:pointer;white-space:nowrap;border-bottom:2px solid #e5e7eb;user-select:none;text-align:'+(h.num?'right':'left')">
+            <span x-text="h.label"></span>
+            <span x-show="sortCol===h.key" x-text="sortDir==='asc'?'↑':'↓'" style="color:#6366f1;margin-left:2px"></span>
+          </th>
+        </template>
+      </tr>
+    </thead>
+    <tbody>
+      <template x-if="paged.length===0">
+        <tr><td :colspan="headers.length" style="padding:1.5rem;text-align:center;color:#9ca3af;font-size:0.875rem">Нет данных за выбранный период</td></tr>
+      </template>
+      <template x-for="(row,ri) in paged" :key="ri">
+        <tr :style="ri%2===0?'background:#fff':'background:#f9fafb'">
+          <template x-for="h in headers" :key="h.key">
+            <td :style="'padding:0.5rem 0.75rem;font-size:0.875rem;color:#374151;border-bottom:1px solid #f3f4f6;'+(h.num?'text-align:right;':'')+(h.tr!==false?'max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;':'')"
+                :title="h.tr!==false?String(row[h.key]!=null?row[h.key]:''):''"
+                x-html="row[h.dk||h.key]!=null?String(row[h.dk||h.key]):'—'">
+            </td>
+          </template>
+        </tr>
+      </template>
+    </tbody>
+  </table>
+</div>
+{$pagination}
+</div>
+</div>
+HTML);
+    }
+
+    // ── Queries tab ──────────────────────────────────────────────────────────
+
+    private function renderQueriesSection(GscSetting $setting): HtmlString
     {
         try {
             $rows = DB::table('gsc_query_stats')
                 ->where('gsc_setting_id', $setting->id)
                 ->whereBetween('date', [$this->dateFrom, $this->dateTo])
-                ->selectRaw('query, SUM(clicks) as clicks, SUM(impressions) as impressions, SUM(clicks)/NULLIF(SUM(impressions),0)*100 as ctr, SUM(position*impressions)/NULLIF(SUM(impressions),0) as position')
+                ->selectRaw('
+                    query,
+                    SUM(clicks) as clicks,
+                    SUM(impressions) as impressions,
+                    SUM(clicks)/NULLIF(SUM(impressions),0)*100 as ctr,
+                    SUM(position*impressions)/NULLIF(SUM(impressions),0) as position
+                ')
                 ->groupBy('query')
                 ->orderByDesc('clicks')
-                ->limit(100)
+                ->limit(500)
                 ->get();
         } catch (\Throwable) {
-            return new HtmlString('<span class="text-sm text-gray-400">Нет данных</span>');
+            return new HtmlString('<span style="color:#9ca3af;font-size:0.875rem">Нет данных</span>');
         }
 
-        return $this->renderStatsTable($rows, ['Запрос', 'Клики', 'Показы', 'CTR%', 'Позиция'], fn ($r) => [
-            e($r->query), $r->clicks, $r->impressions,
-            round($r->ctr ?? 0, 2) . '%',
-            round($r->position ?? 0, 1),
+        $mapped = $rows->map(fn ($r) => [
+            'query'     => htmlspecialchars($r->query ?? '', ENT_QUOTES, 'UTF-8'),
+            'clicks'    => (int) $r->clicks,
+            'impr'      => (int) $r->impressions,
+            'ctr'       => round((float)($r->ctr ?? 0), 4),
+            'pos'       => round((float)($r->position ?? 0), 2),
+            'd_clicks'  => number_format((int) $r->clicks, 0, '.', ' '),
+            'd_impr'    => number_format((int) $r->impressions, 0, '.', ' '),
+            'd_ctr'     => round((float)($r->ctr ?? 0), 2) . '%',
+            'd_pos'     => number_format((float)($r->position ?? 0), 1, '.', ''),
+        ])->toArray();
+
+        $headers = [
+            ['key' => 'query',  'label' => 'Запрос',  'num' => false, 'tr' => true],
+            ['key' => 'clicks', 'dk' => 'd_clicks', 'label' => 'Клики',   'num' => true, 'tr' => false],
+            ['key' => 'impr',   'dk' => 'd_impr',   'label' => 'Показы',  'num' => true, 'tr' => false],
+            ['key' => 'ctr',    'dk' => 'd_ctr',    'label' => 'CTR',     'num' => true, 'tr' => false],
+            ['key' => 'pos',    'dk' => 'd_pos',    'label' => 'Позиция', 'num' => true, 'tr' => false],
+        ];
+
+        $wireKey = 'queries-' . substr(md5($this->dateFrom . $this->dateTo), 0, 8);
+
+        return $this->alpineTable($headers, $mapped, $wireKey, [
+            'search'  => true,
+            'csv'     => true,
+            'csvFile' => 'gsc-queries',
+            'filters' => true,
+            'paging'  => true,
+            'sc'      => 'clicks',
+            'sd'      => 'desc',
         ]);
     }
 
-    private function renderPagesTable(GscSetting $setting): HtmlString
+    // ── Pages tab ────────────────────────────────────────────────────────────
+
+    private function renderPagesSection(GscSetting $setting): HtmlString
     {
         try {
             $rows = DB::table('gsc_page_stats')
                 ->where('gsc_setting_id', $setting->id)
                 ->whereBetween('date', [$this->dateFrom, $this->dateTo])
-                ->selectRaw('page, entity_type, entity_id, SUM(clicks) as clicks, SUM(impressions) as impressions, SUM(clicks)/NULLIF(SUM(impressions),0)*100 as ctr, SUM(position*impressions)/NULLIF(SUM(impressions),0) as position')
+                ->selectRaw('
+                    page, entity_type, entity_id,
+                    SUM(clicks) as clicks,
+                    SUM(impressions) as impressions,
+                    SUM(clicks)/NULLIF(SUM(impressions),0)*100 as ctr,
+                    SUM(position*impressions)/NULLIF(SUM(impressions),0) as position
+                ')
                 ->groupBy('page', 'entity_type', 'entity_id')
                 ->orderByDesc('clicks')
-                ->limit(100)
+                ->limit(300)
                 ->get();
         } catch (\Throwable) {
-            return new HtmlString('<span class="text-sm text-gray-400">Нет данных</span>');
+            return new HtmlString('<span style="color:#9ca3af;font-size:0.875rem">Нет данных</span>');
         }
 
-        return $this->renderStatsTable($rows, ['Страница', 'Тип', 'Клики', 'Показы', 'CTR%', 'Позиция'], fn ($r) => [
-            '<span class="text-xs">' . e(parse_url($r->page, PHP_URL_PATH) ?? $r->page) . '</span>',
-            $r->entity_type ?? '—',
-            $r->clicks, $r->impressions,
-            round($r->ctr ?? 0, 2) . '%',
-            round($r->position ?? 0, 1),
+        $mapped = $rows->map(function ($r) {
+            $path = htmlspecialchars(
+                parse_url($r->page ?? '', PHP_URL_PATH) ?? $r->page ?? '—',
+                ENT_QUOTES, 'UTF-8'
+            );
+
+            $typeLabel = match ($r->entity_type) {
+                'product'  => 'Товар',
+                'category' => 'Категория',
+                default    => 'Прочее',
+            };
+
+            $editHtml = $this->entityEditHtml($r->entity_type, $r->entity_id);
+
+            return [
+                'page'      => $path,
+                'page_full' => htmlspecialchars($r->page ?? '', ENT_QUOTES, 'UTF-8'),
+                'type'      => $typeLabel,
+                'edit'      => $editHtml,
+                'clicks'    => (int) $r->clicks,
+                'impr'      => (int) $r->impressions,
+                'ctr'       => round((float)($r->ctr ?? 0), 4),
+                'pos'       => round((float)($r->position ?? 0), 2),
+                'd_clicks'  => number_format((int) $r->clicks, 0, '.', ' '),
+                'd_impr'    => number_format((int) $r->impressions, 0, '.', ' '),
+                'd_ctr'     => round((float)($r->ctr ?? 0), 2) . '%',
+                'd_pos'     => number_format((float)($r->position ?? 0), 1, '.', ''),
+            ];
+        })->toArray();
+
+        $headers = [
+            ['key' => 'page',   'label' => 'Страница', 'num' => false, 'tr' => true],
+            ['key' => 'type',   'label' => 'Тип',      'num' => false, 'tr' => false],
+            ['key' => 'edit',   'label' => '✏',        'num' => false, 'tr' => false],
+            ['key' => 'clicks', 'dk' => 'd_clicks', 'label' => 'Клики',   'num' => true, 'tr' => false],
+            ['key' => 'impr',   'dk' => 'd_impr',   'label' => 'Показы',  'num' => true, 'tr' => false],
+            ['key' => 'ctr',    'dk' => 'd_ctr',    'label' => 'CTR',     'num' => true, 'tr' => false],
+            ['key' => 'pos',    'dk' => 'd_pos',    'label' => 'Позиция', 'num' => true, 'tr' => false],
+        ];
+
+        $wireKey = 'pages-' . substr(md5($this->dateFrom . $this->dateTo), 0, 8);
+
+        return $this->alpineTable($headers, $mapped, $wireKey, [
+            'search' => true,
+            'csv'    => true,
+            'csvFile' => 'gsc-pages',
+            'paging' => true,
+            'sc'     => 'clicks',
         ]);
     }
 
-    private function renderCountriesTable(GscSetting $setting): HtmlString
+    // ── Countries tab ────────────────────────────────────────────────────────
+
+    private function renderCountriesSection(GscSetting $setting): HtmlString
     {
         try {
             $rows = DB::table('gsc_country_stats')
@@ -299,18 +604,45 @@ HTML);
                 ->selectRaw('country, SUM(clicks) as clicks, SUM(impressions) as impressions')
                 ->groupBy('country')
                 ->orderByDesc('clicks')
-                ->limit(30)
+                ->limit(50)
                 ->get();
         } catch (\Throwable) {
-            return new HtmlString('<span class="text-sm text-gray-400">Нет данных</span>');
+            return new HtmlString('<span style="color:#9ca3af;font-size:0.875rem">Нет данных</span>');
         }
 
-        return $this->renderStatsTable($rows, ['Страна', 'Клики', 'Показы'], fn ($r) => [
-            strtoupper($r->country), $r->clicks, $r->impressions,
+        $totalClicks = $rows->sum('clicks');
+
+        $mapped = $rows->map(fn ($r) => [
+            'country'  => self::countryName(strtoupper($r->country ?? '')),
+            'code'     => strtoupper($r->country ?? '—'),
+            'clicks'   => (int) $r->clicks,
+            'impr'     => (int) $r->impressions,
+            'ctr'      => $totalClicks > 0 ? round((int)$r->clicks / $totalClicks * 100, 1) : 0.0,
+            'd_clicks' => number_format((int) $r->clicks, 0, '.', ' '),
+            'd_impr'   => number_format((int) $r->impressions, 0, '.', ' '),
+            'd_share'  => $totalClicks > 0 ? round((int)$r->clicks / $totalClicks * 100, 1) . '%' : '—',
+        ])->toArray();
+
+        $headers = [
+            ['key' => 'country',  'label' => 'Страна',  'num' => false, 'tr' => false],
+            ['key' => 'code',     'label' => 'Код',     'num' => false, 'tr' => false],
+            ['key' => 'clicks',   'dk' => 'd_clicks',  'label' => 'Клики',  'num' => true, 'tr' => false],
+            ['key' => 'impr',     'dk' => 'd_impr',    'label' => 'Показы', 'num' => true, 'tr' => false],
+            ['key' => 'ctr',      'dk' => 'd_share',   'label' => '% кликов', 'num' => true, 'tr' => false],
+        ];
+
+        $wireKey = 'countries-' . substr(md5($this->dateFrom . $this->dateTo), 0, 8);
+
+        return $this->alpineTable($headers, $mapped, $wireKey, [
+            'search' => false,
+            'paging' => false,
+            'sc'     => 'clicks',
         ]);
     }
 
-    private function renderDevicesTable(GscSetting $setting): HtmlString
+    // ── Devices tab ──────────────────────────────────────────────────────────
+
+    private function renderDevicesSection(GscSetting $setting): HtmlString
     {
         try {
             $rows = DB::table('gsc_device_stats')
@@ -322,63 +654,152 @@ HTML);
                 ->limit(10)
                 ->get();
         } catch (\Throwable) {
-            return new HtmlString('<span class="text-sm text-gray-400">Нет данных</span>');
+            return new HtmlString('<span style="color:#9ca3af;font-size:0.875rem">Нет данных</span>');
         }
 
-        return $this->renderStatsTable($rows, ['Устройство', 'Клики', 'Показы'], fn ($r) => [
-            ucfirst($r->device), $r->clicks, $r->impressions,
+        $totalClicks = $rows->sum('clicks');
+
+        $mapped = $rows->map(fn ($r) => [
+            'device'   => self::deviceName($r->device ?? ''),
+            'clicks'   => (int) $r->clicks,
+            'impr'     => (int) $r->impressions,
+            'ctr'      => $totalClicks > 0 ? round((int)$r->clicks / $totalClicks * 100, 1) : 0.0,
+            'd_clicks' => number_format((int) $r->clicks, 0, '.', ' '),
+            'd_impr'   => number_format((int) $r->impressions, 0, '.', ' '),
+            'd_share'  => $totalClicks > 0 ? round((int)$r->clicks / $totalClicks * 100, 1) . '%' : '—',
+        ])->toArray();
+
+        $headers = [
+            ['key' => 'device',  'label' => 'Устройство', 'num' => false, 'tr' => false],
+            ['key' => 'clicks',  'dk' => 'd_clicks', 'label' => 'Клики',    'num' => true, 'tr' => false],
+            ['key' => 'impr',    'dk' => 'd_impr',   'label' => 'Показы',   'num' => true, 'tr' => false],
+            ['key' => 'ctr',     'dk' => 'd_share',  'label' => '% кликов', 'num' => true, 'tr' => false],
+        ];
+
+        $wireKey = 'devices-' . substr(md5($this->dateFrom . $this->dateTo), 0, 8);
+
+        return $this->alpineTable($headers, $mapped, $wireKey, [
+            'search' => false,
+            'paging' => false,
+            'sc'     => 'clicks',
         ]);
     }
 
-    private function renderSyncLog(GscSetting $setting): HtmlString
+    // ── Sync log tab ─────────────────────────────────────────────────────────
+
+    private function renderSyncLogSection(GscSetting $setting): HtmlString
     {
         try {
             $rows = DB::table('gsc_sync_logs')
                 ->where('gsc_setting_id', $setting->id)
                 ->orderByDesc('id')
-                ->limit(20)
+                ->limit(30)
                 ->get();
         } catch (\Throwable) {
-            return new HtmlString('<span class="text-sm text-gray-400">Нет данных</span>');
+            return new HtmlString('<span style="color:#9ca3af;font-size:0.875rem">Нет данных</span>');
         }
 
-        return $this->renderStatsTable($rows, ['Тип', 'Статус', 'C', 'По', 'Строк', 'Запущен', 'Ошибка'], fn ($r) => [
-            $r->type,
-            $r->status,
-            $r->date_from ?? '—',
-            $r->date_to   ?? '—',
-            $r->rows_imported,
-            $r->started_at ? substr($r->started_at, 0, 16) : '—',
-            $r->error_message ? '<span class="text-red-500 text-xs">' . e(substr($r->error_message, 0, 80)) . '</span>' : '—',
+        $mapped = $rows->map(fn ($r) => [
+            'type'      => $r->type === 'initial' ? 'Полный' : 'Инкрем.',
+            'status'    => $r->status,
+            'd_status'  => $this->syncStatusBadge($r->status),
+            'from'      => $r->date_from ?? '—',
+            'to'        => $r->date_to   ?? '—',
+            'rows'      => (int) ($r->rows_imported ?? 0),
+            'd_rows'    => number_format((int)($r->rows_imported ?? 0), 0, '.', ' '),
+            'started'   => $r->started_at ? Carbon::parse($r->started_at)->format('d.m H:i') : '—',
+            'error'     => $r->error_message
+                ? '<span style="color:#ef4444;font-size:0.75rem" title="' . htmlspecialchars($r->error_message, ENT_QUOTES) . '">'
+                  . htmlspecialchars(mb_substr($r->error_message, 0, 100), ENT_QUOTES) . '</span>'
+                : '',
+        ])->toArray();
+
+        $headers = [
+            ['key' => 'type',    'label' => 'Тип',     'num' => false, 'tr' => false],
+            ['key' => 'status',  'dk' => 'd_status', 'label' => 'Статус',  'num' => false, 'tr' => false],
+            ['key' => 'from',    'label' => 'С',       'num' => false, 'tr' => false],
+            ['key' => 'to',      'label' => 'По',      'num' => false, 'tr' => false],
+            ['key' => 'rows',    'dk' => 'd_rows',   'label' => 'Строк',   'num' => true,  'tr' => false],
+            ['key' => 'started', 'label' => 'Старт',   'num' => false, 'tr' => false],
+            ['key' => 'error',   'label' => 'Ошибка',  'num' => false, 'tr' => true],
+        ];
+
+        $wireKey = 'synclog-' . substr(md5(now()->format('YmdH')), 0, 8);
+
+        return $this->alpineTable($headers, $mapped, $wireKey, [
+            'search' => false,
+            'paging' => false,
         ]);
     }
 
-    private function renderStatsTable($rows, array $headers, callable $rowMapper): HtmlString
+    // ── Helper: entity edit link ─────────────────────────────────────────────
+
+    private function entityEditHtml(?string $entityType, ?string $entityId): string
     {
-        if ($rows->isEmpty()) {
-            return new HtmlString('<span class="text-sm text-gray-400">Нет данных за выбранный период</span>');
+        if (!$entityType || !$entityId) {
+            return '—';
         }
 
-        $ths = implode('', array_map(fn ($h) =>
-            "<th class=\"px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase tracking-wider\">{$h}</th>",
-            $headers
-        ));
+        $url = match ($entityType) {
+            'product'  => "/admin/products/{$entityId}/edit",
+            'category' => "/admin/categories/{$entityId}/edit",
+            default    => null,
+        };
 
-        $trs = $rows->map(function ($row) use ($rowMapper) {
-            $cells = $rowMapper($row);
-            $tds = implode('', array_map(fn ($c) =>
-                "<td class=\"px-3 py-2 text-sm text-gray-700 dark:text-gray-300 whitespace-nowrap\">{$c}</td>",
-                $cells
-            ));
-            return "<tr class=\"hover:bg-gray-50 dark:hover:bg-gray-800\">{$tds}</tr>";
-        })->implode('');
+        if (!$url) {
+            return '—';
+        }
 
-        return new HtmlString(
-            '<div class="overflow-x-auto">' .
-            '<table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">' .
-            "<thead class=\"bg-gray-50 dark:bg-gray-800\"><tr>{$ths}</tr></thead>" .
-            "<tbody class=\"bg-white dark:bg-gray-900 divide-y divide-gray-200 dark:divide-gray-700\">{$trs}</tbody>" .
-            '</table></div>'
-        );
+        return '<a href="' . $url . '" target="_blank" style="color:#6366f1;text-decoration:none" title="Редактировать">✏</a>';
+    }
+
+    // ── Helper: sync status badge ────────────────────────────────────────────
+
+    private function syncStatusBadge(string $status): string
+    {
+        return match ($status) {
+            'completed' => '<span style="display:inline-block;padding:0.125rem 0.5rem;border-radius:9999px;background:#dcfce7;color:#15803d;font-size:0.75rem;font-weight:600">Завершён</span>',
+            'running'   => '<span style="display:inline-block;padding:0.125rem 0.5rem;border-radius:9999px;background:#fef9c3;color:#854d0e;font-size:0.75rem;font-weight:600">В работе</span>',
+            'failed'    => '<span style="display:inline-block;padding:0.125rem 0.5rem;border-radius:9999px;background:#fee2e2;color:#991b1b;font-size:0.75rem;font-weight:600">Ошибка</span>',
+            default     => '<span style="display:inline-block;padding:0.125rem 0.5rem;border-radius:9999px;background:#f3f4f6;color:#6b7280;font-size:0.75rem">' . htmlspecialchars($status) . '</span>',
+        };
+    }
+
+    // ── Helper: country names (ISO 3166-1 alpha-3) ───────────────────────────
+
+    private static function countryName(string $code): string
+    {
+        return match ($code) {
+            'KAZ' => 'Казахстан',
+            'RUS' => 'Россия',
+            'UKR' => 'Украина',
+            'BLR' => 'Беларусь',
+            'UZB' => 'Узбекистан',
+            'KGZ' => 'Кыргызстан',
+            'TJK' => 'Таджикистан',
+            'TKM' => 'Туркменистан',
+            'AZE' => 'Азербайджан',
+            'ARM' => 'Армения',
+            'GEO' => 'Грузия',
+            'MDA' => 'Молдова',
+            'DEU' => 'Германия',
+            'USA' => 'США',
+            'GBR' => 'Великобритания',
+            'TUR' => 'Турция',
+            'CHN' => 'Китай',
+            default => $code,
+        };
+    }
+
+    // ── Helper: device names ─────────────────────────────────────────────────
+
+    private static function deviceName(string $device): string
+    {
+        return match (strtolower($device)) {
+            'mobile'  => 'Мобильные устройства',
+            'desktop' => 'Компьютеры',
+            'tablet'  => 'Планшеты',
+            default   => ucfirst($device),
+        };
     }
 }
