@@ -111,6 +111,7 @@ class AutopilotOrchestrator
                     'monitoring_checked'  => $checked,
                     'data_warnings'       => $report['warnings'],
                     'available_days'      => $report['data_ranges']['gsc_daily_stats']['row_count'] ?? 0,
+                    'entity_mapping'      => $report['entity_mapping'],
                 ],
             ]);
 

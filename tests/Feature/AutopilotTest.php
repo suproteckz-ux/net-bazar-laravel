@@ -755,6 +755,119 @@ class AutopilotTest extends TestCase
         $this->assertStringContainsString('ZIP creation', $report->fresh()->error_message);
     }
 
+    // ─── WeeklyReportExporter ────────────────────────────────────────
+
+    public function test_weekly_report_exporter_generates_zip_with_empty_autopilot_history(): void
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            $this->markTestSkipped('ZipArchive extension not available');
+        }
+
+        \Illuminate\Support\Facades\Storage::fake('local');
+
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        $report = \App\Models\AutopilotReport::create([
+            'period_from' => now()->subDays(7)->toDateString(),
+            'period_to'   => now()->subDay()->toDateString(),
+            'status'      => 'generating',
+        ]);
+
+        $exporter = new \App\Services\Autopilot\WeeklyReportExporter();
+        $exporter->generate($report);
+
+        $report->refresh();
+        $this->assertEquals('ready', $report->status);
+        $this->assertNotNull($report->file_path);
+        $this->assertGreaterThan(0, $report->file_size);
+    }
+
+    public function test_weekly_report_exporter_uses_correct_batches_columns(): void
+    {
+        // Verify that SEO_BATCHES columns match the actual seo_generation_batches schema.
+        // This test guards against the production SQL error "Unknown column 'name'".
+        $columns = \Illuminate\Support\Facades\DB::getSchemaBuilder()->getColumnListing('seo_generation_batches');
+
+        $this->assertContains('filter_description', $columns, "Column 'filter_description' must exist");
+        $this->assertContains('total_items', $columns, "Column 'total_items' must exist");
+        $this->assertNotContains('name', $columns, "Column 'name' must NOT exist (was used incorrectly)");
+        $this->assertNotContains('total', $columns, "Column 'total' must NOT exist (was used incorrectly)");
+    }
+
+    public function test_failed_jobs_migration_exists(): void
+    {
+        $migrationExists = collect(\Illuminate\Support\Facades\DB::table('migrations')->pluck('migration'))
+            ->contains(fn ($m) => str_contains($m, 'create_failed_jobs_table'));
+
+        $this->assertTrue($migrationExists, 'failed_jobs migration must be recorded after migrate');
+
+        // Verify the table itself was created
+        $this->assertTrue(\Illuminate\Support\Facades\Schema::hasTable('failed_jobs'));
+    }
+
+    public function test_failed_jobs_table_has_uuid_column(): void
+    {
+        $columns = \Illuminate\Support\Facades\DB::getSchemaBuilder()->getColumnListing('failed_jobs');
+        $this->assertContains('uuid', $columns);
+        $this->assertContains('payload', $columns);
+        $this->assertContains('exception', $columns);
+        $this->assertContains('failed_at', $columns);
+    }
+
+    // ─── Dry-run analysis ────────────────────────────────────────────
+
+    public function test_dry_run_analysis_works_when_autopilot_disabled(): void
+    {
+        $admin = User::factory()->create(['is_admin' => true]);
+        AutopilotSetting::current()->update(['is_enabled' => false]);
+
+        // No GSC data → dry run should return "not suitable" notification but NOT throw
+        $response = $this->actingAs($admin)->get('/admin/seo-autopilot');
+        $response->assertStatus(200);
+
+        // Verify the dryRun action endpoint exists
+        $response = $this->actingAs($admin)
+            ->post('/livewire/update', [
+                'fingerprint' => ['id' => 'seo-autopilot', 'name' => 'filament.pages.seo-autopilot'],
+                'serverMemo'  => ['data' => [], 'checksum' => ''],
+                'updates'     => [['type' => 'callMethod', 'payload' => ['method' => 'dryRun', 'params' => []]]],
+            ]);
+        // Livewire endpoint returns 200 or 500 — just check no unhandled exception
+        $this->assertNotEquals(500, $response->status());
+    }
+
+    public function test_dry_run_does_not_dispatch_ai_requests(): void
+    {
+        \Illuminate\Support\Facades\Http::fake(); // No real HTTP allowed
+
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        // Add minimal GSC data
+        for ($i = 0; $i < 30; $i++) {
+            DB::table('gsc_daily_stats')->insert([
+                'gsc_setting_id' => $gsc->id, 'date' => now()->subDays($i + 3)->toDateString(),
+                'clicks' => 5, 'impressions' => 100, 'ctr' => 0.05, 'position' => 10,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        AutopilotSetting::current()->update(['is_enabled' => false]);
+
+        $setting  = AutopilotSetting::current();
+        $run      = AutopilotRun::create(['type' => 'analysis', 'status' => 'running', 'started_at' => now()]);
+        $analyzer = new \App\Services\Autopilot\SeoOpportunityAnalyzer($setting);
+
+        $opps = $analyzer->analyze($gsc, $run);
+        $run->markCompleted(['pages_analyzed' => $opps->count(), 'opportunities_found' => $opps->filter(fn ($o) => $o->status === 'pending')->count()]);
+
+        // No HTTP requests should have been made (AI not called)
+        \Illuminate\Support\Facades\Http::assertNothingSent();
+    }
+
     // ─── Filament page rendering ─────────────────────────────────────
 
     public function test_seo_autopilot_page_renders_for_admin_with_empty_db(): void

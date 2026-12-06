@@ -2,7 +2,6 @@
 
 namespace App\Services\Autopilot;
 
-use App\Models\AutopilotOptimization;
 use App\Models\AutopilotReport;
 use App\Models\AutopilotSetting;
 use App\Models\GscSetting;
@@ -18,6 +17,9 @@ class WeeklyReportExporter
     private Carbon $periodTo;
     private string $tmpDir;
 
+    /** Row counts tracked during export (for manifest). */
+    private array $rowCounts = [];
+
     public function generate(AutopilotReport $report): void
     {
         $this->periodFrom = Carbon::parse($report->period_from);
@@ -29,11 +31,11 @@ class WeeklyReportExporter
         }
 
         try {
-            $files    = $this->buildFiles();
-            $zipPath  = $this->buildZip($files, $report->id);
-            $stored   = $this->storeZip($zipPath, $report->id);
+            $fileNames = $this->writeAllFiles();
+            $zipPath   = $this->buildZip($fileNames, $report->id);
+            $stored    = $this->storeZip($zipPath, $report->id);
 
-            $bytes = filesize(Storage::path($stored));
+            $bytes           = Storage::size($stored);
             $recommendations = $this->buildRecommendations();
             $report->markReady($stored, $bytes, $recommendations);
         } finally {
@@ -41,53 +43,81 @@ class WeeklyReportExporter
         }
     }
 
-    private function buildFiles(): array
+    // ─── Orchestration ─────────────────────────────────────────────────
+
+    /**
+     * Write all report files to $tmpDir. Returns the list of file names.
+     */
+    private function writeAllFiles(): array
     {
-        $files = [];
-        $gsc   = GscSetting::active();
-        $gscId = $gsc?->id;
+        $gscId = GscSetting::active()?->id;
 
-        // 1. SUMMARY.md
-        $files['SUMMARY.md'] = $this->buildSummary();
+        $fileNames = [
+            'SUMMARY.md', 'ANALYSIS_PROMPT.md', 'SETTINGS.json',
+            'GSC_DAILY.csv', 'GSC_PAGES.csv', 'GSC_QUERIES.csv',
+            'GSC_COUNTRIES.csv', 'GSC_DEVICES.csv', 'GSC_LOGS.csv',
+            'SEO_PRODUCTS.csv', 'SEO_CATEGORIES.csv', 'SEO_REVISIONS.csv',
+            'SEO_BATCHES.csv', 'SEO_PAGES.csv',
+            'AI_USAGE.csv', 'ERRORS.csv',
+        ];
 
-        // 2-7. GSC CSV exports
-        $files['GSC_DAILY.csv']    = $this->exportGscDaily($gscId);
-        $files['GSC_PAGES.csv']    = $this->exportGscPages($gscId);
-        $files['GSC_QUERIES.csv']  = $this->exportGscQueries($gscId);
-        $files['GSC_COUNTRIES.csv']= $this->exportGscCountries($gscId);
-        $files['GSC_DEVICES.csv']  = $this->exportGscDevices($gscId);
-        $files['GSC_LOGS.csv']     = $this->exportGscLogs($gscId);
+        // ── String-based (small) ───────────────────────────────────────
+        $this->writeString('SUMMARY.md',       $this->buildSummary());
+        $this->writeString('SETTINGS.json',    $this->exportSettings());
+        $this->writeString('ANALYSIS_PROMPT.md', $this->exportAnalysisPrompt());
 
-        // 8-12. SEO CSV exports
-        $files['SEO_PRODUCTS.csv']   = $this->exportSeoProducts();
-        $files['SEO_CATEGORIES.csv'] = $this->exportSeoCategories();
-        $files['SEO_REVISIONS.csv']  = $this->exportSeoRevisions();
-        $files['SEO_BATCHES.csv']    = $this->exportSeoBatches();
-        $files['SEO_PAGES.csv']      = $this->exportSeoPages();
+        // ── CSV small (load into memory — bounded size) ────────────────
+        $this->writeString('GSC_DAILY.csv',    $this->exportGscDailyStr($gscId));
+        $this->writeString('GSC_COUNTRIES.csv',$this->exportGscCountriesStr($gscId));
+        $this->writeString('GSC_DEVICES.csv',  $this->exportGscDevicesStr($gscId));
+        $this->writeString('GSC_LOGS.csv',     $this->exportGscLogsStr($gscId));
+        $this->writeString('SEO_PAGES.csv',    $this->exportSeoPagesStr());
+        $this->writeString('AI_USAGE.csv',     $this->exportAiUsageStr());
+        $this->writeString('ERRORS.csv',       $this->exportErrorsStr());
 
-        // 13. AI usage
-        $files['AI_USAGE.csv'] = $this->exportAiUsage();
+        // ── CSV lazy (stream large datasets) ──────────────────────────
+        $this->exportGscPages($gscId);
+        $this->exportGscQueries($gscId);
+        $this->exportSeoProducts();
+        $this->exportSeoCategories();
+        $this->exportSeoRevisions();
+        $this->exportSeoBatches();
 
-        // 14. Errors log
-        $files['ERRORS.csv'] = $this->exportErrors();
+        // ── Manifest (computed from files already on disk) ─────────────
+        $this->writeString('MANIFEST.json', $this->buildManifest($fileNames));
+        $fileNames[] = 'MANIFEST.json';
 
-        // 15. Settings snapshot
-        $files['SETTINGS.json'] = $this->exportSettings();
-
-        // Analysis prompt
-        $files['ANALYSIS_PROMPT.md'] = $this->exportAnalysisPrompt();
-
-        // Write all files to tmpDir
-        foreach ($files as $name => $content) {
-            file_put_contents($this->tmpDir . '/' . $name, $content);
-        }
-
-        // Build manifest last (needs file checksums)
-        $manifest = $this->buildManifest($files);
-        file_put_contents($this->tmpDir . '/MANIFEST.json', $manifest);
-
-        return array_keys($files) + ['MANIFEST.json'];
+        return $fileNames;
     }
+
+    // ─── File helpers ──────────────────────────────────────────────────
+
+    private function writeString(string $filename, string $content): void
+    {
+        file_put_contents($this->tmpDir . '/' . $filename, $content);
+        $this->rowCounts[$filename] = max(0, substr_count($content, "\n") - 1);
+    }
+
+    /**
+     * Stream an iterable of rows directly to a CSV file (UTF-8 BOM, ';' delimiter).
+     * Avoids loading large result sets into memory.
+     */
+    private function writeLazyCsv(string $filename, array $headers, iterable $rows): void
+    {
+        $path = $this->tmpDir . '/' . $filename;
+        $fh   = fopen($path, 'w');
+        fputs($fh, "\xEF\xBB\xBF"); // UTF-8 BOM for Excel
+        fputcsv($fh, $headers, ';');
+        $count = 0;
+        foreach ($rows as $row) {
+            fputcsv($fh, is_array($row) ? array_values($row) : array_values((array) $row), ';');
+            $count++;
+        }
+        fclose($fh);
+        $this->rowCounts[$filename] = $count;
+    }
+
+    // ─── Summary + meta ───────────────────────────────────────────────
 
     private function buildSummary(): string
     {
@@ -95,9 +125,9 @@ class WeeklyReportExporter
         $to   = $this->periodTo->format('d.m.Y');
         $gen  = now()->format('d.m.Y H:i');
 
-        $stats = $this->weeklyOptimizationStats();
-        $gscStats = $this->weeklyGscStats();
-        $aiStats  = $this->weeklyAiStats();
+        $stats      = $this->weeklyOptimizationStats();
+        $gscStats   = $this->weeklyGscStats();
+        $aiStats    = $this->weeklyAiStats();
         $monitoring = $this->weeklyMonitoringStats();
 
         $lines = [
@@ -141,7 +171,32 @@ class WeeklyReportExporter
         return implode("\n", $lines);
     }
 
-    private function exportGscDaily(?int $gscId): string
+    private function exportSettings(): string
+    {
+        try {
+            $s = AutopilotSetting::current()->toArray();
+            unset($s['system_prompt_autopilot']);
+        } catch (\Throwable) {
+            $s = [];
+        }
+        return json_encode($s, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    }
+
+    private function exportAnalysisPrompt(): string
+    {
+        try {
+            $s      = AutopilotSetting::current();
+            $prompt = $s->system_prompt_autopilot ?? '(использован встроенный промпт AutopilotAiOptimizer::defaultSystemPrompt)';
+        } catch (\Throwable) {
+            $prompt = '(настройки недоступны)';
+        }
+
+        return "# Autopilot Analysis Prompt\n\n**Версия:** " . AutopilotAiOptimizer::PROMPT_VERSION . "\n\n" . $prompt;
+    }
+
+    // ─── GSC exports (small — string) ─────────────────────────────────
+
+    private function exportGscDailyStr(?int $gscId): string
     {
         $rows = $gscId ? DB::table('gsc_daily_stats')
             ->where('gsc_setting_id', $gscId)
@@ -153,41 +208,7 @@ class WeeklyReportExporter
         return $this->toCsv(['Дата', 'Клики', 'Показы', 'CTR', 'Позиция'], $rows);
     }
 
-    private function exportGscPages(?int $gscId): string
-    {
-        $rows = $gscId ? DB::table('gsc_page_stats')
-            ->where('gsc_setting_id', $gscId)
-            ->whereBetween('date', [$this->periodFrom->toDateString(), $this->periodTo->toDateString()])
-            ->groupBy('page', 'entity_type', 'entity_id')
-            ->selectRaw('page, entity_type, entity_id, SUM(clicks) as clicks, SUM(impressions) as impressions,
-                SUM(clicks)/NULLIF(SUM(impressions),0)*100 as ctr,
-                SUM(impressions*position)/NULLIF(SUM(impressions),0) as position')
-            ->orderByDesc('impressions')
-            ->limit(1000)
-            ->get()
-            ->toArray() : [];
-
-        return $this->toCsv(['URL', 'Тип', 'ID сущности', 'Клики', 'Показы', 'CTR%', 'Позиция'], $rows);
-    }
-
-    private function exportGscQueries(?int $gscId): string
-    {
-        $rows = $gscId ? DB::table('gsc_query_stats')
-            ->where('gsc_setting_id', $gscId)
-            ->whereBetween('date', [$this->periodFrom->toDateString(), $this->periodTo->toDateString()])
-            ->groupBy('query')
-            ->selectRaw('query, SUM(clicks) as clicks, SUM(impressions) as impressions,
-                SUM(clicks)/NULLIF(SUM(impressions),0)*100 as ctr,
-                SUM(impressions*position)/NULLIF(SUM(impressions),0) as position')
-            ->orderByDesc('impressions')
-            ->limit(2000)
-            ->get()
-            ->toArray() : [];
-
-        return $this->toCsv(['Запрос', 'Клики', 'Показы', 'CTR%', 'Позиция'], $rows);
-    }
-
-    private function exportGscCountries(?int $gscId): string
+    private function exportGscCountriesStr(?int $gscId): string
     {
         $rows = $gscId ? DB::table('gsc_country_stats')
             ->where('gsc_setting_id', $gscId)
@@ -201,7 +222,7 @@ class WeeklyReportExporter
         return $this->toCsv(['Страна', 'Клики', 'Показы'], $rows);
     }
 
-    private function exportGscDevices(?int $gscId): string
+    private function exportGscDevicesStr(?int $gscId): string
     {
         $rows = $gscId ? DB::table('gsc_device_stats')
             ->where('gsc_setting_id', $gscId)
@@ -215,81 +236,35 @@ class WeeklyReportExporter
         return $this->toCsv(['Устройство', 'Клики', 'Показы'], $rows);
     }
 
-    private function exportGscLogs(?int $gscId): string
+    private function exportGscLogsStr(?int $gscId): string
     {
         $rows = $gscId ? DB::table('gsc_sync_logs')
             ->where('gsc_setting_id', $gscId)
             ->orderByDesc('created_at')
-            ->limit(50)
+            ->limit(100)
             ->get(['type', 'status', 'date_from', 'date_to', 'rows_imported', 'started_at', 'completed_at'])
             ->toArray() : [];
 
         return $this->toCsv(['Тип', 'Статус', 'От', 'До', 'Строк', 'Начало', 'Конец'], $rows);
     }
 
-    private function exportSeoProducts(): string
+    private function exportSeoPagesStr(): string
     {
-        $rows = DB::table('product_seo_overrides as pso')
-            ->join('products as p', 'p.sku', '=', 'pso.sku')
-            ->select('pso.sku', 'p.name', 'pso.status', 'pso.seo_title', 'pso.meta_description', 'pso.h1', 'pso.updated_at')
-            ->orderByDesc('pso.updated_at')
-            ->limit(2000)
-            ->get()
-            ->toArray();
-
-        return $this->toCsv(['SKU', 'Название', 'Статус', 'SEO Title', 'Meta Description', 'H1', 'Обновлено'], $rows);
-    }
-
-    private function exportSeoCategories(): string
-    {
-        $rows = DB::table('kaspi_category_overrides as kco')
-            ->join('kaspi_categories as kc', 'kc.id', '=', 'kco.category_id')
-            ->select('kco.category_id', 'kc.name', 'kco.seo_status', 'kco.seo_title', 'kco.meta_description', 'kco.updated_at')
-            ->orderByDesc('kco.updated_at')
-            ->limit(1000)
-            ->get()
-            ->toArray();
-
-        return $this->toCsv(['ID', 'Название', 'Статус', 'SEO Title', 'Meta Description', 'Обновлено'], $rows);
-    }
-
-    private function exportSeoRevisions(): string
-    {
-        $rows = DB::table('seo_revisions')
-            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->endOfDay()])
-            ->orderByDesc('created_at')
-            ->limit(1000)
-            ->get(['entity_type', 'entity_id', 'field', 'source', 'ai_model', 'status', 'created_at'])
-            ->toArray();
-
-        return $this->toCsv(['Тип', 'ID', 'Поле', 'Источник', 'AI модель', 'Статус', 'Дата'], $rows);
-    }
-
-    private function exportSeoBatches(): string
-    {
-        $rows = DB::table('seo_generation_batches')
-            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->endOfDay()])
-            ->orderByDesc('created_at')
-            ->limit(100)
-            ->get(['id', 'name', 'entity_type', 'status', 'total', 'success_count', 'error_count', 'actual_cost_usd', 'created_at'])
-            ->toArray();
-
-        return $this->toCsv(['ID', 'Название', 'Тип', 'Статус', 'Всего', 'Успех', 'Ошибок', 'Стоимость', 'Дата'], $rows);
-    }
-
-    private function exportSeoPages(): string
-    {
-        $rows = DB::table('seo_page_settings')
-            ->get(['page_key', 'seo_title', 'meta_description', 'h1', 'updated_at'])
-            ->toArray();
+        try {
+            $rows = DB::table('seo_page_settings')
+                ->get(['page_key', 'seo_title', 'meta_description', 'h1', 'updated_at'])
+                ->toArray();
+        } catch (\Throwable) {
+            $rows = [];
+        }
 
         return $this->toCsv(['Страница', 'SEO Title', 'Meta Description', 'H1', 'Обновлено'], $rows);
     }
 
-    private function exportAiUsage(): string
+    private function exportAiUsageStr(): string
     {
         $rows = DB::table('ai_usage_logs')
-            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->endOfDay()])
+            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->copy()->endOfDay()])
             ->where('status', 'success')
             ->orderByDesc('created_at')
             ->get(['entity_type', 'entity_id', 'model', 'input_tokens', 'output_tokens', 'cost_usd', 'prompt_version', 'duration_ms', 'created_at'])
@@ -298,67 +273,133 @@ class WeeklyReportExporter
         return $this->toCsv(['Тип сущности', 'ID', 'Модель', 'Вход. токены', 'Исх. токены', 'Стоимость', 'Версия промпта', 'Длительность ms', 'Дата'], $rows);
     }
 
-    private function exportErrors(): string
+    private function exportErrorsStr(): string
     {
         $runs = DB::table('autopilot_runs')
             ->where('status', 'failed')
-            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->endOfDay()])
+            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->copy()->endOfDay()])
             ->get(['type', 'error_message', 'created_at'])
             ->toArray();
 
         $opts = DB::table('autopilot_optimizations')
             ->where('status', 'rejected')
-            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->endOfDay()])
+            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->copy()->endOfDay()])
             ->get(['entity_type', 'entity_id', 'rejection_reason', 'created_at'])
             ->toArray();
 
-        $allRows = array_merge(
-            array_map(fn ($r) => [(object)['source' => 'run:' . $r->type, 'entity' => '', 'message' => $r->error_message, 'date' => $r->created_at]], $runs),
-            array_map(fn ($o) => [(object)['source' => 'opt', 'entity' => "{$o->entity_type}:{$o->entity_id}", 'message' => $o->rejection_reason, 'date' => $o->created_at]], $opts)
+        $mapped = array_merge(
+            array_map(fn ($r) => (object)[
+                'source'  => 'цикл:' . ($r->type ?? ''),
+                'entity'  => '',
+                'message' => $r->error_message,
+                'date'    => $r->created_at,
+            ], $runs),
+            array_map(fn ($o) => (object)[
+                'source'  => 'оптимизация',
+                'entity'  => "{$o->entity_type}:{$o->entity_id}",
+                'message' => $o->rejection_reason,
+                'date'    => $o->created_at,
+            ], $opts)
         );
 
-        $flatRows = [];
-        foreach (array_merge($runs, $opts) as $row) {
-            $flatRows[] = $row;
-        }
-
-        return $this->toCsv(['Источник', 'Сущность', 'Сообщение', 'Дата'], $flatRows);
+        return $this->toCsv(['Источник', 'Сущность', 'Сообщение', 'Дата'], $mapped);
     }
 
-    private function exportSettings(): string
+    // ─── Large exports (lazy streaming) ───────────────────────────────
+
+    private function exportGscPages(?int $gscId): void
     {
-        try {
-            $s = AutopilotSetting::current()->toArray();
-            unset($s['system_prompt_autopilot']); // exclude potentially large prompt
-        } catch (\Throwable) {
-            $s = [];
-        }
-        return json_encode($s, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+        $rows = $gscId ? DB::table('gsc_page_stats')
+            ->where('gsc_setting_id', $gscId)
+            ->whereBetween('date', [$this->periodFrom->toDateString(), $this->periodTo->toDateString()])
+            ->groupBy('page', 'entity_type', 'entity_id')
+            ->selectRaw('page, entity_type, entity_id,
+                SUM(clicks) as clicks, SUM(impressions) as impressions,
+                SUM(clicks)/NULLIF(SUM(impressions),0)*100 as ctr,
+                SUM(impressions*position)/NULLIF(SUM(impressions),0) as position')
+            ->orderByDesc('impressions')
+            ->lazy() : [];
+
+        $this->writeLazyCsv('GSC_PAGES.csv', ['URL', 'Тип', 'ID сущности', 'Клики', 'Показы', 'CTR%', 'Позиция'], $rows);
     }
 
-    private function exportAnalysisPrompt(): string
+    private function exportGscQueries(?int $gscId): void
     {
-        try {
-            $s = AutopilotSetting::current();
-            $prompt = $s->system_prompt_autopilot ?? '(использован встроенный промпт AutopilotAiOptimizer::defaultSystemPrompt)';
-        } catch (\Throwable) {
-            $prompt = '(настройки недоступны)';
-        }
+        $rows = $gscId ? DB::table('gsc_query_stats')
+            ->where('gsc_setting_id', $gscId)
+            ->whereBetween('date', [$this->periodFrom->toDateString(), $this->periodTo->toDateString()])
+            ->groupBy('query')
+            ->selectRaw('query,
+                SUM(clicks) as clicks, SUM(impressions) as impressions,
+                SUM(clicks)/NULLIF(SUM(impressions),0)*100 as ctr,
+                SUM(impressions*position)/NULLIF(SUM(impressions),0) as position')
+            ->orderByDesc('impressions')
+            ->lazy() : [];
 
-        return "# Autopilot Analysis Prompt\n\n**Версия:** " . AutopilotAiOptimizer::PROMPT_VERSION . "\n\n" . $prompt;
+        $this->writeLazyCsv('GSC_QUERIES.csv', ['Запрос', 'Клики', 'Показы', 'CTR%', 'Позиция'], $rows);
     }
 
-    private function buildManifest(array $files): string
+    private function exportSeoProducts(): void
+    {
+        $rows = DB::table('product_seo_overrides as pso')
+            ->join('products as p', 'p.sku', '=', 'pso.sku')
+            ->select('pso.sku', 'p.name', 'pso.status', 'pso.seo_title', 'pso.meta_description', 'pso.h1', 'pso.updated_at')
+            ->orderByDesc('pso.updated_at')
+            ->lazy();
+
+        $this->writeLazyCsv('SEO_PRODUCTS.csv', ['SKU', 'Название', 'Статус', 'SEO Title', 'Meta Description', 'H1', 'Обновлено'], $rows);
+    }
+
+    private function exportSeoCategories(): void
+    {
+        $rows = DB::table('kaspi_category_overrides as kco')
+            ->join('kaspi_categories as kc', 'kc.id', '=', 'kco.category_id')
+            ->select('kco.category_id', 'kc.name', 'kco.seo_status', 'kco.seo_title', 'kco.meta_description', 'kco.updated_at')
+            ->orderByDesc('kco.updated_at')
+            ->lazy();
+
+        $this->writeLazyCsv('SEO_CATEGORIES.csv', ['ID', 'Название', 'Статус', 'SEO Title', 'Meta Description', 'Обновлено'], $rows);
+    }
+
+    private function exportSeoRevisions(): void
+    {
+        $rows = DB::table('seo_revisions')
+            ->select(['entity_type', 'entity_id', 'field', 'source', 'ai_model', 'status', 'created_at'])
+            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->copy()->endOfDay()])
+            ->orderByDesc('created_at')
+            ->lazy();
+
+        $this->writeLazyCsv('SEO_REVISIONS.csv', ['Тип', 'ID', 'Поле', 'Источник', 'AI модель', 'Статус', 'Дата'], $rows);
+    }
+
+    private function exportSeoBatches(): void
+    {
+        // Actual columns: id, type, status, total_items, success_count, error_count,
+        //                 filter_description, actual_cost_usd, created_at
+        // Note: there is no 'name' or 'total' column.
+        $rows = DB::table('seo_generation_batches')
+            ->select(['id', 'filter_description', 'type', 'status', 'total_items', 'success_count', 'error_count', 'actual_cost_usd', 'created_at'])
+            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->copy()->endOfDay()])
+            ->orderByDesc('created_at')
+            ->lazy();
+
+        $this->writeLazyCsv('SEO_BATCHES.csv', ['ID', 'Описание', 'Тип', 'Статус', 'Всего', 'Успех', 'Ошибок', 'Стоимость', 'Дата'], $rows);
+    }
+
+    // ─── Manifest ─────────────────────────────────────────────────────
+
+    private function buildManifest(array $fileNames): string
     {
         $entries = [];
-        foreach ($files as $name => $content) {
-            if (is_string($content)) {
-                $entries[$name] = [
-                    'size'   => strlen($content),
-                    'sha256' => hash('sha256', $content),
-                    'rows'   => substr_count($content, "\n"),
-                ];
-            }
+        foreach ($fileNames as $name) {
+            $path = $this->tmpDir . '/' . $name;
+            if (!file_exists($path)) continue;
+
+            $entries[$name] = [
+                'size'   => filesize($path),
+                'sha256' => hash_file('sha256', $path),
+                'rows'   => $this->rowCounts[$name] ?? 0,
+            ];
         }
 
         return json_encode([
@@ -369,20 +410,18 @@ class WeeklyReportExporter
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
     }
 
-    private function buildZip(array $fileList, int $reportId): string
+    // ─── ZIP + storage ─────────────────────────────────────────────────
+
+    private function buildZip(array $fileNames, int $reportId): string
     {
         $zipPath = $this->tmpDir . "/autopilot_report_{$reportId}.zip";
-        $zip = new ZipArchive();
+        $zip     = new ZipArchive();
 
         if ($zip->open($zipPath, ZipArchive::CREATE) !== true) {
             throw new \RuntimeException("Cannot create ZIP: {$zipPath}");
         }
 
-        // All files are already written to tmpDir
-        foreach (['SUMMARY.md', 'MANIFEST.json', 'ANALYSIS_PROMPT.md',
-                  'GSC_DAILY.csv', 'GSC_PAGES.csv', 'GSC_QUERIES.csv', 'GSC_COUNTRIES.csv', 'GSC_DEVICES.csv', 'GSC_LOGS.csv',
-                  'SEO_PRODUCTS.csv', 'SEO_CATEGORIES.csv', 'SEO_REVISIONS.csv', 'SEO_BATCHES.csv', 'SEO_PAGES.csv',
-                  'AI_USAGE.csv', 'ERRORS.csv', 'SETTINGS.json'] as $name) {
+        foreach ($fileNames as $name) {
             $path = $this->tmpDir . '/' . $name;
             if (file_exists($path)) {
                 $zip->addFile($path, $name);
@@ -404,7 +443,7 @@ class WeeklyReportExporter
     {
         try {
             if (is_dir($this->tmpDir)) {
-                array_map('unlink', glob($this->tmpDir . '/*'));
+                array_map('unlink', glob($this->tmpDir . '/*') ?: []);
                 rmdir($this->tmpDir);
             }
         } catch (\Throwable) {}
@@ -415,14 +454,14 @@ class WeeklyReportExporter
     private function weeklyOptimizationStats(): array
     {
         $opts = DB::table('autopilot_optimizations')
-            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->endOfDay()])
+            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->copy()->endOfDay()])
             ->selectRaw('status, COUNT(*) as cnt')
             ->groupBy('status')
             ->pluck('cnt', 'status')
             ->toArray();
 
         $aiSkipped = DB::table('autopilot_optimizations')
-            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->endOfDay()])
+            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->copy()->endOfDay()])
             ->where('status', 'rejected')
             ->whereNotNull('rejection_reason')
             ->where('rejection_reason', 'like', 'AI счёл%')
@@ -466,18 +505,18 @@ class WeeklyReportExporter
         $autopilotCost = DB::table('ai_usage_logs')
             ->where('entity_type', 'like', 'autopilot-%')
             ->where('status', 'success')
-            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->endOfDay()])
+            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->copy()->endOfDay()])
             ->sum('cost_usd');
 
         $totalCost = DB::table('ai_usage_logs')
             ->where('status', 'success')
-            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->endOfDay()])
+            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->copy()->endOfDay()])
             ->sum('cost_usd');
 
         $requests = DB::table('ai_usage_logs')
             ->where('entity_type', 'like', 'autopilot-%')
             ->where('status', 'success')
-            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->endOfDay()])
+            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->copy()->endOfDay()])
             ->count();
 
         return [
@@ -509,7 +548,7 @@ class WeeklyReportExporter
         return (new EffectivenessMonitor())->buildScalingRecommendations();
     }
 
-    // ─── CSV helper ────────────────────────────────────────────────────
+    // ─── CSV helper (small datasets) ──────────────────────────────────
 
     private function toCsv(array $headers, array $rows): string
     {

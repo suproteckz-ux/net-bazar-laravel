@@ -1,7 +1,7 @@
-# CHECKPOINT: NB-SEO-09.1 — Fix Filament autopilot page rendering
+# CHECKPOINT: NB-SEO-09.2 — Report export fix and autopilot acceptance
 
 **Date:** 2026-12-06
-**Tests:** 672 passed, 0 failed
+**Tests:** 678 passed, 0 failed
 **Branch:** master
 
 ---
@@ -14,35 +14,95 @@
 | `0bd19e4` | feat(seo): NB-SEO-08.1.2 — complete GSC analytics UI |
 | `1c59dc4` | fix(seo): NB-SEO-08.1.3 — chart polling fix + finalized GSC UI |
 | `080f6aa` | feat(seo): NB-SEO-09 — autonomous SEO autopilot |
-| *(this commit)* | fix(seo): NB-SEO-09.1 — fix Filament autopilot page rendering |
+| `2771fd5` | fix(seo): NB-SEO-09.1 — fix Filament autopilot page rendering |
+| *(this commit)* | fix(seo): NB-SEO-09.2 — report export fix and autopilot acceptance |
 
 ---
 
-## NB-SEO-09.1 — What was fixed
+## NB-SEO-09.2 — What was fixed
 
-### Root cause
+### A. `failed_jobs` table missing (migration `2026_12_06_000020`)
 
-`app/Filament/Pages/SeoAutopilot.php` had two wrong Filament 4 namespace imports:
+**Root cause:** `config/queue.php` uses `driver = 'database-uuids'` pointing to `failed_jobs` table, but that table had no migration. When `GenerateAutopilotReportJob` called `$this->fail($e)` on error, Laravel tried to write to the missing table, causing `SQLSTATE[42S02]: Base table 'failed_jobs' doesn't exist`.
 
-| Import | Was | Fixed to |
-|--------|-----|----------|
-| `Placeholder` | `Filament\Schemas\Components\Placeholder` (does not exist) | `Filament\Forms\Components\Placeholder` |
-| `Section` | `Filament\Forms\Components\Section` (Forms, not Schemas) | `Filament\Schemas\Components\Section` |
+**Fix:** Created `2026_12_06_000020_create_failed_jobs_table.php` with the standard `database-uuids` schema (`uuid UNIQUE`, `connection`, `queue`, `payload`, `exception`, `failed_at`).
 
-The class `Filament\Schemas\Components\Placeholder` does not exist in Filament 4 — only `Filament\Forms\Components\Placeholder` does. This caused an HTTP 500 on every page load.
+### B. `WeeklyReportExporter` SQL errors and limits
 
-The `Section` import was from the wrong namespace: outer page sections belong to `Filament\Schemas\Components\Section`, not `Filament\Forms\Components\Section`. The `Grid` and `Tabs` imports were already correct (`Filament\Schemas\Components`).
+**Root cause 1:** `exportSeoBatches()` queried columns `name` and `total` which don't exist. Actual columns: `filter_description`, `total_items`.
 
-### Reference
+**Root cause 2:** `exportErrors()` computed `$allRows` correctly-mapped but then discarded it, writing raw DB objects with wrong column names.
 
-Pattern taken from the working `SearchAnalytics.php` page which uses `\Filament\Forms\Components\Placeholder` (fully qualified inline) and `Filament\Schemas\Components\Section` (imported).
+**Root cause 3:** Arbitrary `LIMIT 100` on batches, `LIMIT 2000` on queries, `LIMIT 1000` on pages — inappropriate for historical/full exports.
 
-### Tests added (2 new, 672 total)
+**Fixes:**
+- Fixed `exportSeoBatches()` columns to `filter_description`, `total_items`
+- Fixed `exportErrors()` to use proper source/entity/message/date mapping
+- Added `writeLazyCsv()` helper for streaming large exports (no limit)
+- Converted 6 large exports to `->lazy()`: GSC_PAGES, GSC_QUERIES, SEO_PRODUCTS, SEO_CATEGORIES, SEO_REVISIONS, SEO_BATCHES
+- Manifest now reads from files on disk (not from in-memory strings) for correctness with large files
+- `endOfDay()` added to all `periodTo` range queries (was missing)
+
+### C. UI fixes (SeoAutopilot page)
+
+| Fix | Detail |
+|-----|--------|
+| Page title | Added `getTitle()` → 'SEO Автопилот' (was derived as "Seo Autopilot") |
+| Navigation group | Added `getNavigationGroup()` → 'SEO и продвижение' |
+| KPI Оптимизировано | Changed from monthly to last 7 days |
+| KPI AI расходы | Changed from monthly to last 7 days |
+| Положительная динамика | Shows "Нет данных" when no monitored items (was "0%") |
+| Status bar | Shows pages_analyzed, opportunities_found, entity mapping warning, UTC note on run_time |
+| Reports table | Fixed text colors for light background (dark text instead of near-white) |
+| Failed report error | Strips server paths before displaying (regex removes /path/to/file.php patterns) |
+
+### D. Предварительный анализ (dry run)
+
+Added `dryRun()` Livewire action + "🔍 Предварительный анализ" button in status bar.
+
+- Works when autopilot is **disabled**
+- Runs `GscDataSuitabilityChecker` + `SeoOpportunityAnalyzer`
+- Zero OpenAI calls, zero publishing, zero budget spend
+- Creates `type='analysis'` run in `autopilot_runs` for history
+- Shows notification: "Возможностей: N. Защищённых успешных: M."
+- Shows entity mapping warning if mapping < 30%
+
+### E. Diagnostics improvement
+
+`AutopilotOrchestrator::runDailyCycle()` now stores `entity_mapping` in run metadata (alongside existing `data_warnings`, `available_days`). The status bar reads and displays it, flagging low mapping as a potential cause for 0 optimizations.
+
+### F. Tests added (6 new, 678 total)
 
 | Test | Coverage |
 |------|----------|
-| `test_seo_autopilot_page_renders_for_admin_with_empty_db` | HTTP 200, empty DB, autopilot off |
-| `test_seo_autopilot_page_all_tabs_accessible_when_autopilot_off` | HTTP 200 + all 3 tab labels visible |
+| `test_weekly_report_exporter_generates_zip_with_empty_autopilot_history` | Full ZIP generation, status=ready |
+| `test_weekly_report_exporter_uses_correct_batches_columns` | Schema verification for seo_generation_batches |
+| `test_failed_jobs_migration_exists` | Migration recorded + table exists |
+| `test_failed_jobs_table_has_uuid_column` | Table schema (uuid, payload, exception, failed_at) |
+| `test_dry_run_analysis_works_when_autopilot_disabled` | dryRun accessible when autopilot off |
+| `test_dry_run_does_not_dispatch_ai_requests` | Zero HTTP calls during analysis-only run |
+
+---
+
+## Autopilot cycle diagnostic: first run (0 optimizations)
+
+The first production run on 2026-12-06 found 0 optimizations. Confirmed causes to investigate after Deploy:
+
+1. **Entity mapping** — if `gsc_page_stats.entity_type` is NULL for most pages, `SeoOpportunityAnalyzer` finds 0 candidates (requires `entity_type IN ('product','category')`). Check entity mapping % in the new status bar after next run.
+
+2. **Impressions threshold** — Scenario A requires ≥100 impressions per page (28 days). With 236 total site clicks, most individual pages get <50 impressions and won't qualify.
+
+3. **"Successful" protection** — Pages at position ≤10 with CTR > expected×1.2 are blocked. With average position 8.8, many pages may be classified as "successful".
+
+**Action:** Use "Предварительный анализ" button to run analysis without enabling autopilot. The notification will show how many candidates are found.
+
+## Migrations to run after Deploy
+
+```
+php artisan migrate
+```
+
+Migrations: `000019` (autopilot tables, if not yet run) + `000020` (failed_jobs).
 
 ---
 

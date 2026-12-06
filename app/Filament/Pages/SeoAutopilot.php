@@ -4,8 +4,12 @@ namespace App\Filament\Pages;
 
 use App\Jobs\GenerateAutopilotReportJob;
 use App\Jobs\RunAutopilotCycleJob;
+use App\Models\AutopilotRun;
 use App\Models\AutopilotSetting;
+use App\Models\GscSetting;
 use App\Services\Autopilot\AutopilotOrchestrator;
+use App\Services\Autopilot\GscDataSuitabilityChecker;
+use App\Services\Autopilot\SeoOpportunityAnalyzer;
 use Carbon\Carbon;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Placeholder;
@@ -30,6 +34,13 @@ class SeoAutopilot extends Page
     protected static ?int                    $navigationSort  = 40;
 
     protected Width|string|null $maxContentWidth = Width::Full;
+
+    public function getTitle(): string { return 'SEO Автопилот'; }
+
+    public static function getNavigationGroup(): string|\UnitEnum|null
+    {
+        return 'SEO и продвижение';
+    }
 
     // ─── Settings properties ──────────────────────────────────────────
 
@@ -192,6 +203,69 @@ class SeoAutopilot extends Page
             ->body("Период: {$from} — {$to}. Файл появится во вкладке «Отчёты».")->success()->send();
     }
 
+    /**
+     * Dry-run: GSC suitability check + opportunity analysis.
+     * No AI calls, no publishing, no budget spent.
+     * Works even when autopilot is disabled.
+     */
+    public function dryRun(): void
+    {
+        try {
+            $gsc     = GscSetting::active();
+            $checker = new GscDataSuitabilityChecker();
+            $report  = $checker->check($gsc);
+
+            if (!$report['is_suitable']) {
+                Notification::make()
+                    ->title('GSC данные не готовы')
+                    ->body(implode(' | ', $report['blocking_issues']))
+                    ->warning()->send();
+                return;
+            }
+
+            $mapping = $report['entity_mapping'];
+            $run     = AutopilotRun::create(['type' => 'analysis', 'status' => 'running', 'started_at' => now()]);
+            $setting = AutopilotSetting::current();
+
+            $analyzer = new SeoOpportunityAnalyzer($setting);
+            $opps     = $analyzer->analyze($gsc, $run);
+
+            $found      = $opps->count();
+            $pending    = $opps->filter(fn ($o) => $o->status === 'pending')->count();
+            $successful = $opps->filter(fn ($o) => $o->status === 'blocked')->count();
+
+            $run->markCompleted([
+                'pages_analyzed'     => $found,
+                'opportunities_found'=> $pending,
+                'metadata'           => [
+                    'dry_run'         => true,
+                    'entity_mapping'  => $mapping,
+                    'data_warnings'   => $report['warnings'],
+                ],
+            ]);
+
+            $body = "Возможностей: {$pending}. Защищённых успешных: {$successful}. Всего страниц: {$found}.";
+            if ($mapping['mapping_pct'] < 30 && $mapping['total_pages'] > 10) {
+                $pct  = $mapping['mapping_pct'];
+                $body .= " ⚠ Привязка URL: {$pct}% — возможна потеря кандидатов.";
+            }
+            if (!empty($report['warnings'])) {
+                $body .= ' ' . implode(' ', array_slice($report['warnings'], 0, 2));
+            }
+
+            Notification::make()
+                ->title('Предварительный анализ завершён')
+                ->body($body)
+                ->success()->send();
+
+        } catch (\Throwable $e) {
+            Notification::make()
+                ->title('Ошибка анализа')
+                ->body(mb_substr($e->getMessage(), 0, 200))
+                ->danger()->send();
+        }
+    }
+
     // ─── Content schema ──────────────────────────────────────────────
 
     public function content(Schema $schema): Schema
@@ -326,27 +400,27 @@ class SeoAutopilot extends Page
 
     private function renderKpiRow(): HtmlString
     {
-        $monthOptimized = DB::table('autopilot_optimizations')
+        $since7d = now()->subDays(7);
+
+        $week7Optimized = DB::table('autopilot_optimizations')
             ->where('status', 'published')
-            ->whereYear('created_at', now()->year)
-            ->whereMonth('created_at', now()->month)
+            ->where('created_at', '>=', $since7d)
             ->count();
 
-        $monitored  = DB::table('autopilot_monitoring')->count();
-        $positive   = DB::table('autopilot_monitoring')->where('status', 'positive')->count();
-        $positivePct= $monitored > 0 ? round($positive / $monitored * 100) : 0;
+        $monitored   = DB::table('autopilot_monitoring')->count();
+        $positive    = DB::table('autopilot_monitoring')->where('status', 'positive')->count();
+        $positivePct = $monitored > 0 ? round($positive / $monitored * 100) : null;
 
-        $aiCost = DB::table('ai_usage_logs')
+        $aiCost7d = DB::table('ai_usage_logs')
             ->where('entity_type', 'like', 'autopilot-%')
             ->where('status', 'success')
-            ->whereYear('created_at', now()->year)
-            ->whereMonth('created_at', now()->month)
+            ->where('created_at', '>=', $since7d)
             ->sum('cost_usd');
 
         $kpis = [
-            ['label' => 'Оптимизировано (месяц)', 'value' => $monthOptimized, 'icon' => '✦', 'color' => '#3b82f6'],
-            ['label' => 'Положительная динамика', 'value' => "{$positivePct}%", 'icon' => '↑', 'color' => '#22c55e'],
-            ['label' => 'AI расходы (месяц)', 'value' => '$' . number_format((float) $aiCost, 3), 'icon' => '◎', 'color' => '#f59e0b'],
+            ['label' => 'Оптимизировано (7 дней)', 'value' => $week7Optimized, 'icon' => '✦', 'color' => '#3b82f6'],
+            ['label' => 'Положительная динамика', 'value' => $positivePct !== null ? "{$positivePct}%" : 'Нет данных', 'icon' => '↑', 'color' => '#22c55e'],
+            ['label' => 'AI расходы (7 дней)', 'value' => '$' . number_format((float) $aiCost7d, 3), 'icon' => '◎', 'color' => '#f59e0b'],
             ['label' => 'Страниц в мониторинге', 'value' => $monitored, 'icon' => '◉', 'color' => '#8b5cf6'],
         ];
 
@@ -368,26 +442,60 @@ class SeoAutopilot extends Page
 
         $lastRun = DB::table('autopilot_runs')
             ->where('type', 'cycle')
-            ->orderByDesc('completed_at')
-            ->first(['status', 'completed_at', 'pages_optimized', 'pages_published', 'ai_cost_usd']);
+            ->orderByDesc('id')
+            ->first(['status', 'completed_at', 'pages_analyzed', 'opportunities_found', 'pages_optimized', 'pages_published', 'ai_cost_usd', 'error_message', 'metadata']);
 
-        $lastRunStr = $lastRun
-            ? "Последний запуск: {$lastRun->completed_at} | Оптимизировано: {$lastRun->pages_optimized} | Опубликовано: {$lastRun->pages_published} | AI: \${$lastRun->ai_cost_usd}"
-            : 'Автопилот ещё не запускался.';
+        if ($lastRun) {
+            $runStatus  = match ($lastRun->status) {
+                'completed' => '✓',
+                'failed'    => '✗ Ошибка',
+                'running'   => '⏳ Выполняется',
+                default     => $lastRun->status,
+            };
+            $dt         = $lastRun->completed_at ? substr($lastRun->completed_at, 0, 16) : '—';
+            $analyzed   = (int) ($lastRun->pages_analyzed ?? 0);
+            $opps       = (int) ($lastRun->opportunities_found ?? 0);
+            $optim      = (int) ($lastRun->pages_optimized ?? 0);
+            $pub        = (int) ($lastRun->pages_published ?? 0);
+            $cost       = number_format((float) ($lastRun->ai_cost_usd ?? 0), 4);
+
+            $meta = is_string($lastRun->metadata ?? null) ? json_decode($lastRun->metadata, true) : ($lastRun->metadata ?? []);
+            $mapping = $meta['entity_mapping'] ?? null;
+            $warnings = $meta['data_warnings'] ?? [];
+
+            $runLine = "{$runStatus} {$dt} | Страниц: {$analyzed} | Возможностей: {$opps} | Оптим.: {$optim} | Опубл.: {$pub} | AI: \${$cost}";
+
+            if ($mapping && ($mapping['mapping_pct'] ?? 100) < 50) {
+                $pct = $mapping['mapping_pct'];
+                $runLine .= " | ⚠ Привязка URL: {$pct}%";
+            }
+
+            if ($lastRun->status === 'failed' && $lastRun->error_message) {
+                $errShort = mb_substr(strip_tags($lastRun->error_message), 0, 120);
+                $runLine .= " | Причина: {$errShort}";
+            } elseif (!empty($warnings)) {
+                $runLine .= ' | ' . implode(' | ', array_slice($warnings, 0, 2));
+            }
+        } else {
+            $runLine = 'Автопилот ещё не запускался.';
+        }
 
         $baselineInfo = '';
         if ($s->baseline_date && $s->baseline_stats) {
             $stats = $s->baseline_stats;
-            $baselineInfo = " | Базовые данные зафиксированы {$s->baseline_date->format('d.m.Y')}: {$stats['clicks']} кл., позиция " . round($stats['position'] ?? 0, 1);
+            $baselineInfo = "Базовые данные зафиксированы {$s->baseline_date->format('d.m.Y')}: {$stats['clicks']} кл., позиция " . round($stats['position'] ?? 0, 1) . '.';
         }
 
         $html = '<div style="background:#111827;border:1px solid #374151;border-radius:8px;padding:12px 16px;margin-bottom:12px;font-size:13px;color:#d1d5db;">'
-            . '<div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">'
+            . '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">'
             . '<span style="font-weight:600;">' . $status . '</span>'
-            . '<span style="color:#9ca3af;">Запуск в ' . e($s->run_time) . '</span>'
-            . '<span style="color:#9ca3af;">' . e($lastRunStr) . e($baselineInfo) . '</span>'
-            . '<button wire:click="runNow" style="margin-left:auto;background:#1d4ed8;color:white;border:none;border-radius:6px;padding:6px 14px;font-size:12px;cursor:pointer;">▶ Запустить сейчас</button>'
-            . '</div></div>';
+            . '<span style="color:#9ca3af;">Запуск в ' . e($s->run_time) . ' UTC</span>'
+            . ($baselineInfo ? '<span style="color:#6b7280;font-size:12px;">' . e($baselineInfo) . '</span>' : '')
+            . '<button wire:click="runNow" style="background:#1d4ed8;color:white;border:none;border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;" title="Боевой запуск (требует включённый автопилот)">▶ Запустить сейчас</button>'
+            . '<button wire:click="dryRun" style="background:#374151;color:#d1d5db;border:1px solid #4b5563;border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;" title="Только анализ — без AI-запросов и публикаций">🔍 Предварительный анализ</button>'
+            . '</div>'
+            . '<div style="margin-top:8px;font-size:12px;color:#9ca3af;line-height:1.5;">' . e($runLine) . '</div>'
+            . '</div>';
 
         return new HtmlString($html);
     }
@@ -558,45 +666,51 @@ class SeoAutopilot extends Page
         }
 
         if ($reports->isEmpty()) {
-            return new HtmlString('<p style="color:#9ca3af;">Отчёты не сформированы. Используйте кнопку выше.</p>');
+            return new HtmlString('<p style="color:#6b7280;padding:12px 0;">Отчёты не сформированы. Используйте кнопку выше.</p>');
         }
 
         $statusColors = [
-            'ready'      => ['bg' => '#14532d', 'text' => '#86efac', 'label' => 'Готов'],
-            'generating' => ['bg' => '#1e3a5f', 'text' => '#93c5fd', 'label' => 'Генерация'],
-            'failed'     => ['bg' => '#7f1d1d', 'text' => '#fca5a5', 'label' => 'Ошибка'],
+            'ready'      => ['bg' => '#dcfce7', 'text' => '#15803d', 'label' => 'Готов'],
+            'generating' => ['bg' => '#dbeafe', 'text' => '#1d4ed8', 'label' => 'Генерация'],
+            'failed'     => ['bg' => '#fee2e2', 'text' => '#dc2626', 'label' => 'Ошибка'],
         ];
 
-        $th = fn ($l) => "<th style='padding:8px 12px;text-align:left;font-size:11px;text-transform:uppercase;color:#9ca3af;border-bottom:1px solid #374151;'>{$l}</th>";
+        $th = fn ($l) => "<th style='padding:8px 12px;text-align:left;font-size:11px;text-transform:uppercase;color:#374151;border-bottom:2px solid #e5e7eb;background:#f9fafb;'>{$l}</th>";
 
-        $thead = '<thead><tr>' . $th('Период') . $th('Статус') . $th('Размер') . $th('Дата') . $th('Скачать') . '</tr></thead>';
+        $thead = '<thead><tr>' . $th('Период') . $th('Статус') . $th('Размер') . $th('Дата') . $th('Скачать / Ошибка') . '</tr></thead>';
 
         $tbody = '<tbody>';
         foreach ($reports as $r) {
-            $st    = $statusColors[$r->status] ?? ['bg' => '#374151', 'text' => '#d1d5db', 'label' => $r->status];
-            $badge = "<span style='background:{$st['bg']};color:{$st['text']};border-radius:4px;padding:2px 7px;font-size:11px;'>{$st['label']}</span>";
+            $st    = $statusColors[$r->status] ?? ['bg' => '#f3f4f6', 'text' => '#374151', 'label' => $r->status];
+            $badge = "<span style='display:inline-block;background:{$st['bg']};color:{$st['text']};border-radius:9999px;padding:2px 8px;font-size:11px;font-weight:600;'>{$st['label']}</span>";
             $size  = $r->file_size ? number_format($r->file_size / 1024, 1) . ' KB' : '—';
             $date  = substr($r->created_at ?? '', 0, 10);
-            $period= $r->period_from . ' — ' . $r->period_to;
+            $period= e($r->period_from) . ' — ' . e($r->period_to);
 
-            $download = '';
+            $action = '';
             if ($r->status === 'ready' && $r->file_path) {
-                $url = \Illuminate\Support\Facades\Storage::url($r->file_path);
-                $download = "<a href='" . e($url) . "' target='_blank' style='color:#60a5fa;text-decoration:none;font-size:12px;'>⬇ ZIP</a>";
+                $url    = \Illuminate\Support\Facades\Storage::url($r->file_path);
+                $action = "<a href='" . e($url) . "' target='_blank' style='color:#2563eb;text-decoration:none;font-size:12px;font-weight:500;'>⬇ Скачать ZIP</a>";
+            } elseif ($r->status === 'failed' && $r->error_message) {
+                // Strip server paths before displaying
+                $msg = mb_substr($r->error_message, 0, 200);
+                $msg = preg_replace('#[A-Za-z]:\\\\[^\s]+#', '[path]', $msg);
+                $msg = preg_replace('#/[a-z][a-z0-9/._-]*/[a-z][a-z0-9/._-]*\.php(:\d+)?#i', '[file]', $msg);
+                $action = "<span style='color:#dc2626;font-size:11px;'>" . e($msg) . '</span>';
             }
 
-            $tbody .= '<tr style="border-bottom:1px solid #1f2937;">'
-                . "<td style='padding:8px 12px;font-size:12px;color:#d1d5db;'>{$period}</td>"
+            $tbody .= "<tr style='border-bottom:1px solid #f3f4f6;'>"
+                . "<td style='padding:8px 12px;font-size:12px;color:#111827;'>{$period}</td>"
                 . "<td style='padding:8px 12px;'>{$badge}</td>"
-                . "<td style='padding:8px 12px;font-size:12px;color:#9ca3af;'>{$size}</td>"
-                . "<td style='padding:8px 12px;font-size:12px;color:#9ca3af;'>{$date}</td>"
-                . "<td style='padding:8px 12px;'>{$download}</td>"
+                . "<td style='padding:8px 12px;font-size:12px;color:#6b7280;'>{$size}</td>"
+                . "<td style='padding:8px 12px;font-size:12px;color:#6b7280;'>{$date}</td>"
+                . "<td style='padding:8px 12px;'>{$action}</td>"
                 . '</tr>';
         }
         $tbody .= '</tbody>';
 
         return new HtmlString(
-            '<div style="overflow-x:auto;">'
+            '<div style="overflow-x:auto;border:1px solid #e5e7eb;border-radius:8px;">'
             . '<table style="width:100%;border-collapse:collapse;">'
             . $thead . $tbody
             . '</table></div>'
