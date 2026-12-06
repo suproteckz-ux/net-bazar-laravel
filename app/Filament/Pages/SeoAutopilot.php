@@ -689,8 +689,8 @@ class SeoAutopilot extends Page
 
             $action = '';
             if ($r->status === 'ready' && $r->file_path) {
-                $url    = \Illuminate\Support\Facades\Storage::url($r->file_path);
-                $action = "<a href='" . e($url) . "' target='_blank' style='color:#2563eb;text-decoration:none;font-size:12px;font-weight:500;'>⬇ Скачать ZIP</a>";
+                $url    = route('admin.reports.download', $r->id);
+                $action = "<a href='" . e($url) . "' style='color:#2563eb;text-decoration:none;font-size:12px;font-weight:500;'>⬇ Скачать ZIP</a>";
             } elseif ($r->status === 'failed' && $r->error_message) {
                 // Strip server paths before displaying
                 $msg = mb_substr($r->error_message, 0, 200);

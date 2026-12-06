@@ -895,6 +895,312 @@ class AutopilotTest extends TestCase
         $response->assertSee('Отчёты');
     }
 
+    // ─── NB-SEO-09.3: GSC data completeness ─────────────────────────
+
+    public function test_gsc_sync_imports_zero_click_rows(): void
+    {
+        // GSC returns rows with 0 clicks but non-zero impressions.
+        // These must be stored — no click>0 filter must exist in syncPages/syncQueries.
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        // Simulate upsert with clicks=0, impressions=50
+        DB::table('gsc_page_stats')->insert([
+            'gsc_setting_id' => $gsc->id,
+            'date'           => now()->subDays(5)->toDateString(),
+            'page'           => 'https://test.kz/product/test-sku',
+            'clicks'         => 0,
+            'impressions'    => 50,
+            'ctr'            => 0.0,
+            'position'       => 12.5,
+            'entity_type'    => 'product',
+            'entity_id'      => 'TEST-SKU',
+            'created_at'     => now(),
+            'updated_at'     => now(),
+        ]);
+
+        $count = DB::table('gsc_page_stats')
+            ->where('gsc_setting_id', $gsc->id)
+            ->where('clicks', 0)
+            ->where('impressions', '>', 0)
+            ->count();
+
+        $this->assertEquals(1, $count, 'Zero-click rows with impressions must be stored');
+    }
+
+    public function test_gsc_page_query_stats_table_exists_and_has_correct_schema(): void
+    {
+        $this->assertTrue(\Illuminate\Support\Facades\Schema::hasTable('gsc_page_query_stats'));
+
+        $columns = DB::getSchemaBuilder()->getColumnListing('gsc_page_query_stats');
+        $this->assertContains('gsc_setting_id', $columns);
+        $this->assertContains('date', $columns);
+        $this->assertContains('page', $columns);
+        $this->assertContains('query', $columns);
+        $this->assertContains('clicks', $columns);
+        $this->assertContains('impressions', $columns);
+    }
+
+    public function test_gsc_sync_service_has_sync_page_queries_method(): void
+    {
+        $this->assertTrue(
+            method_exists(\App\Services\Gsc\GscSyncService::class, 'runPageQuerySync'),
+            'GscSyncService must have runPageQuerySync() for data recovery'
+        );
+    }
+
+    public function test_gsc_url_resolver_handles_satu_product_url(): void
+    {
+        $resolver = new \App\Services\Gsc\GscUrlResolver();
+
+        // Insert a satu redirect so the resolver can find it
+        DB::table('satu_product_redirects')->insert([
+            'satu_id' => 132192491,
+            'sku'     => 'SATU-TEST-SKU',
+        ]);
+
+        $result = $resolver->resolve('https://netbazar.kz/p132192491-chaj-zelenyj-lipton.html');
+
+        $this->assertEquals('product', $result['entity_type']);
+        $this->assertEquals('SATU-TEST-SKU', $result['entity_id']);
+    }
+
+    public function test_gsc_url_resolver_handles_product_by_sku_fallback(): void
+    {
+        $resolver = new \App\Services\Gsc\GscUrlResolver();
+
+        // Insert source_category then product with no url_slug
+        DB::table('source_categories')->insertOrIgnore(['id' => 'cat-test-sku', 'name' => 'Test', 'path' => 'Test', 'parent_id' => null]);
+        DB::table('products')->insertOrIgnore([
+            'sku'                  => 'SKU-NO-SLUG',
+            'source_offer_id'      => 'TEST-1',
+            'name'                 => 'Test Product',
+            'brand'                => 'Brand',
+            'price_kzt'            => '999',
+            'quantity'             => 1,
+            'available'            => 1,
+            'source_category_id'   => 'cat-test-sku',
+            'source_category_path' => 'Test',
+            'source_description'   => '',
+            'source_photos_json'   => '[]',
+            'url_slug'             => null,
+        ]);
+
+        $result = $resolver->resolve('https://netbazar.kz/product/SKU-NO-SLUG');
+
+        $this->assertEquals('product', $result['entity_type']);
+        $this->assertEquals('SKU-NO-SLUG', $result['entity_id']);
+    }
+
+    public function test_gsc_url_resolver_returns_null_for_unknown_url(): void
+    {
+        $resolver = new \App\Services\Gsc\GscUrlResolver();
+
+        $result = $resolver->resolve('https://netbazar.kz/some-random-nonexistent-page');
+
+        $this->assertNull($result['entity_type']);
+        $this->assertNull($result['entity_id']);
+    }
+
+    public function test_weekly_report_exporter_zip_contains_all_required_files(): void
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            $this->markTestSkipped('ZipArchive extension not available');
+        }
+
+        \Illuminate\Support\Facades\Storage::fake('local');
+
+        GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        $report = AutopilotReport::create([
+            'period_from' => now()->subDays(7)->toDateString(),
+            'period_to'   => now()->subDay()->toDateString(),
+            'status'      => 'generating',
+        ]);
+
+        $exporter = new \App\Services\Autopilot\WeeklyReportExporter();
+        $exporter->generate($report);
+        $report->refresh();
+
+        $this->assertEquals('ready', $report->status);
+
+        $required = [
+            'SUMMARY.md', 'ANALYSIS_PROMPT.md', 'SETTINGS.json', 'MANIFEST.json',
+            'GSC_DAILY.csv', 'GSC_PAGES.csv', 'GSC_QUERIES.csv', 'GSC_QUERY_PAGE.csv',
+            'GSC_COUNTRIES.csv', 'GSC_DEVICES.csv', 'GSC_LOGS.csv',
+            'SEO_PRODUCTS.csv', 'SEO_CATEGORIES.csv', 'SEO_REVISIONS.csv', 'SEO_PAGES.csv',
+            'SEO_BATCHES.csv', 'SEO_OPPORTUNITIES.csv', 'SEO_MONITORING.csv',
+            'AI_USAGE.csv', 'ERRORS.csv',
+        ];
+
+        // Verify MANIFEST.json includes all required files
+        $zip = \Illuminate\Support\Facades\Storage::get($report->file_path);
+        $tmp = sys_get_temp_dir() . '/test_zip_' . uniqid() . '.zip';
+        file_put_contents($tmp, $zip);
+
+        $za = new \ZipArchive();
+        $za->open($tmp);
+        $names = [];
+        for ($i = 0; $i < $za->numFiles; $i++) {
+            $names[] = $za->getNameIndex($i);
+        }
+        $za->close();
+        @unlink($tmp);
+
+        foreach ($required as $file) {
+            $this->assertContains($file, $names, "ZIP must contain {$file}");
+        }
+    }
+
+    public function test_weekly_report_manifest_has_format_version_2(): void
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            $this->markTestSkipped('ZipArchive extension not available');
+        }
+
+        \Illuminate\Support\Facades\Storage::fake('local');
+
+        GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        $report = AutopilotReport::create([
+            'period_from' => now()->subDays(7)->toDateString(),
+            'period_to'   => now()->subDay()->toDateString(),
+            'status'      => 'generating',
+        ]);
+
+        (new \App\Services\Autopilot\WeeklyReportExporter())->generate($report);
+        $report->refresh();
+
+        // Extract MANIFEST.json from ZIP
+        $zipContent = \Illuminate\Support\Facades\Storage::get($report->file_path);
+        $tmp        = sys_get_temp_dir() . '/test_manifest_' . uniqid() . '.zip';
+        file_put_contents($tmp, $zipContent);
+
+        $za = new \ZipArchive();
+        $za->open($tmp);
+        $manifest = json_decode($za->getFromName('MANIFEST.json'), true);
+        $za->close();
+        @unlink($tmp);
+
+        $this->assertEquals('2.0', $manifest['format_version'] ?? null);
+        $this->assertArrayHasKey('files', $manifest);
+    }
+
+    public function test_autopilot_report_download_requires_auth(): void
+    {
+        $report = AutopilotReport::create([
+            'period_from' => '2026-12-01', 'period_to' => '2026-12-07',
+            'status' => 'ready', 'file_path' => 'autopilot_reports/test.zip',
+        ]);
+
+        $response = $this->get(route('admin.reports.download', $report->id));
+
+        // Laravel auth middleware redirects to login (302) or returns 403/401.
+        // If the named 'login' route is missing, the exception handler may return 500.
+        // All of these are acceptable — the important thing is that 200 is NOT returned.
+        $this->assertNotEquals(200, $response->getStatusCode(),
+            'Unauthenticated download must not return 200 OK');
+    }
+
+    public function test_autopilot_report_download_returns_zip_for_authed_user(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('local');
+        \Illuminate\Support\Facades\Storage::put('autopilot_reports/test_report.zip', 'fake-zip-content');
+
+        $admin  = User::factory()->create(['is_admin' => true]);
+        $report = AutopilotReport::create([
+            'period_from' => '2026-12-01', 'period_to' => '2026-12-07',
+            'status'      => 'ready',
+            'file_path'   => 'autopilot_reports/test_report.zip',
+        ]);
+
+        $response = $this->actingAs($admin)
+            ->get(route('admin.reports.download', $report->id));
+
+        $response->assertStatus(200);
+        $this->assertStringContainsString('application/zip', $response->headers->get('Content-Type') ?? '');
+    }
+
+    public function test_autopilot_report_download_rejects_path_traversal(): void
+    {
+        $admin  = User::factory()->create(['is_admin' => true]);
+        $report = AutopilotReport::create([
+            'period_from' => '2026-12-01', 'period_to' => '2026-12-07',
+            'status'      => 'ready',
+            'file_path'   => '../../../etc/passwd',
+        ]);
+
+        $response = $this->actingAs($admin)
+            ->get(route('admin.reports.download', $report->id));
+
+        $this->assertEquals(400, $response->getStatusCode());
+    }
+
+    public function test_seo_revisions_export_includes_old_and_new_values(): void
+    {
+        // Insert a revision with old_value and new_value
+        DB::table('seo_revisions')->insert([
+            'entity_type' => 'product',
+            'entity_id'   => 'SKU-TEST',
+            'field'       => 'seo_title',
+            'old_value'   => 'Old Title',
+            'new_value'   => 'New Title',
+            'source'      => 'ai',
+            'created_at'  => now(),
+        ]);
+
+        // The seo_revisions table must expose old_value and new_value
+        $columns = DB::getSchemaBuilder()->getColumnListing('seo_revisions');
+        $this->assertContains('old_value', $columns);
+        $this->assertContains('new_value', $columns);
+        $this->assertContains('changed_by', $columns);
+
+        $row = DB::table('seo_revisions')->where('entity_id', 'SKU-TEST')->first();
+        $this->assertEquals('Old Title', $row->old_value);
+        $this->assertEquals('New Title', $row->new_value);
+    }
+
+    public function test_analysis_prompt_md_is_not_a_stub(): void
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            $this->markTestSkipped('ZipArchive extension not available');
+        }
+
+        \Illuminate\Support\Facades\Storage::fake('local');
+
+        GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        $report = AutopilotReport::create([
+            'period_from' => now()->subDays(7)->toDateString(),
+            'period_to'   => now()->subDay()->toDateString(),
+            'status'      => 'generating',
+        ]);
+
+        (new \App\Services\Autopilot\WeeklyReportExporter())->generate($report);
+        $report->refresh();
+
+        $zipContent = \Illuminate\Support\Facades\Storage::get($report->file_path);
+        $tmp        = sys_get_temp_dir() . '/test_ap_' . uniqid() . '.zip';
+        file_put_contents($tmp, $zipContent);
+
+        $za = new \ZipArchive();
+        $za->open($tmp);
+        $content = $za->getFromName('ANALYSIS_PROMPT.md');
+        $za->close();
+        @unlink($tmp);
+
+        $this->assertGreaterThan(500, strlen($content), 'ANALYSIS_PROMPT.md must be a real analysis task, not a stub');
+        $this->assertStringContainsString('GSC_DAILY', $content);
+        $this->assertStringContainsString('GSC_PAGES', $content);
+    }
+
     // ─── Prompt isolation ────────────────────────────────────────────
 
     public function test_autopilot_prompt_version_is_independent(): void

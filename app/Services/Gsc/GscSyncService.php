@@ -41,6 +41,51 @@ class GscSyncService
         return $this->runSync($setting, $dateFrom, $dateTo, 'incremental');
     }
 
+    /**
+     * Standalone page+query sync for data recovery.
+     * Called by GscSyncPageQueries artisan command.
+     */
+    public function runPageQuerySync(GscSetting $setting, int $months = self::GSC_MAX_MONTHS): GscSyncLog
+    {
+        $dateTo   = Carbon::today()->subDays(2)->toDateString();
+        $dateFrom = Carbon::today()->subMonths($months)->toDateString();
+
+        $lock = Cache::lock('gsc_pq_sync_' . $setting->id, self::LOCK_TTL);
+        if (!$lock->get()) {
+            return GscSyncLog::create([
+                'gsc_setting_id' => $setting->id,
+                'type'           => 'page_query',
+                'status'         => 'failed',
+                'date_from'      => $dateFrom,
+                'date_to'        => $dateTo,
+                'started_at'     => now(),
+                'completed_at'   => now(),
+                'error_message'  => 'page+query sync already running',
+            ]);
+        }
+
+        $log = GscSyncLog::create([
+            'gsc_setting_id' => $setting->id,
+            'type'           => 'page_query',
+            'status'         => 'running',
+            'date_from'      => $dateFrom,
+            'date_to'        => $dateTo,
+            'started_at'     => now(),
+        ]);
+
+        try {
+            $rows = $this->syncPageQueries($setting, $dateFrom, $dateTo);
+            $log->update(['status' => 'completed', 'rows_imported' => $rows, 'completed_at' => now()]);
+        } catch (\Throwable $e) {
+            Log::error('GSC page+query sync failed', ['error' => $e->getMessage()]);
+            $log->update(['status' => 'failed', 'error_message' => $e->getMessage(), 'completed_at' => now()]);
+        } finally {
+            $lock->release();
+        }
+
+        return $log->fresh();
+    }
+
     private function runSync(GscSetting $setting, string $dateFrom, string $dateTo, string $type): GscSyncLog
     {
         $lock = Cache::lock('gsc_sync_' . $setting->id, self::LOCK_TTL);
@@ -74,6 +119,7 @@ class GscSyncService
             $rows += $this->syncQueries($setting, $dateFrom, $dateTo);
             $rows += $this->syncCountries($setting, $dateFrom, $dateTo);
             $rows += $this->syncDevices($setting, $dateFrom, $dateTo);
+            $rows += $this->syncPageQueries($setting, $dateFrom, $dateTo);
 
             $log->update([
                 'status'        => 'completed',
@@ -265,6 +311,42 @@ class GscSyncService
                 'created_at'     => now(),
                 'updated_at'     => now(),
             ], ['gsc_setting_id', 'date', 'device'], ['clicks', 'impressions', 'ctr', 'position', 'updated_at']);
+            $count++;
+        }
+        return $count;
+    }
+
+    /**
+     * Imports page × query granularity into gsc_page_query_stats.
+     * Page is truncated to 400 chars and query to 200 chars to fit the MySQL unique index
+     * key size limit (BIGINT 8 + DATE 3 + VARCHAR(400)×4 + VARCHAR(200)×4 = 2411 ≤ 3072).
+     * Rows with fewer than 1 impression are still stored (no click filter).
+     */
+    private function syncPageQueries(GscSetting $setting, string $dateFrom, string $dateTo): int
+    {
+        $rows = $this->fetchAllRows($setting, [
+            'startDate'  => $dateFrom,
+            'endDate'    => $dateTo,
+            'dimensions' => ['date', 'page', 'query'],
+            'rowLimit'   => self::ROW_LIMIT,
+        ]);
+
+        $count = 0;
+        foreach ($rows as $row) {
+            [$date, $page, $query] = $row['keys'];
+
+            DB::table('gsc_page_query_stats')->upsert([
+                'gsc_setting_id' => $setting->id,
+                'date'           => $date,
+                'page'           => substr($page, 0, 400),
+                'query'          => substr($query, 0, 200),
+                'clicks'         => (int) $row['clicks'],
+                'impressions'    => (int) $row['impressions'],
+                'ctr'            => (float) $row['ctr'],
+                'position'       => (float) $row['position'],
+                'created_at'     => now(),
+                'updated_at'     => now(),
+            ], ['gsc_setting_id', 'date', 'page', 'query'], ['clicks', 'impressions', 'ctr', 'position', 'updated_at']);
             $count++;
         }
         return $count;

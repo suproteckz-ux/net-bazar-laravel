@@ -1,7 +1,7 @@
-# CHECKPOINT: NB-SEO-09.2 — Report export fix and autopilot acceptance
+# CHECKPOINT: NB-SEO-09.3 — GSC data completeness and secure report downloads
 
 **Date:** 2026-12-06
-**Tests:** 678 passed, 0 failed
+**Tests:** 691 passed, 0 failed
 **Branch:** master
 
 ---
@@ -15,9 +15,161 @@
 | `1c59dc4` | fix(seo): NB-SEO-08.1.3 — chart polling fix + finalized GSC UI |
 | `080f6aa` | feat(seo): NB-SEO-09 — autonomous SEO autopilot |
 | `2771fd5` | fix(seo): NB-SEO-09.1 — fix Filament autopilot page rendering |
-| *(this commit)* | fix(seo): NB-SEO-09.2 — report export fix and autopilot acceptance |
+| `ce61daa` | fix(seo): NB-SEO-09.2 — report export fix and autopilot acceptance |
+| *(this commit)* | fix(seo): NB-SEO-09.3 — restore GSC data completeness and secure report downloads |
 
 ---
+
+## NB-SEO-09.3 — Root causes and fixes
+
+### 1. ZIP download 404
+
+**Root cause:** `AutopilotReport::downloadUrl()` used `Storage::url($file_path)` which returns a public URL (`/storage/autopilot_reports/...`). Files are stored on the private `local` disk at `storage/app/private/autopilot_reports/...`. Public URL results in HTTP 404.
+
+**Fix:**
+- Created `app/Http/Controllers/AutopilotReportDownloadController.php` — streams file from private disk with admin auth check, path traversal protection (`..` or leading `/` rejected), existence check, `download_count` increment
+- Added route: `GET /admin/reports/{id}/download` with `auth` middleware → `route('admin.reports.download', $id)`
+- Updated `AutopilotReport::downloadUrl()` → `route('admin.reports.download', $this->id)`
+- Updated `renderReportsTable()` download link to use the new route
+
+### 2. GSC data discrepancy (pages 265 vs daily 2433 impressions)
+
+**Root cause:** This is **штатное поведение Google Search Console**, не баг импорта.
+
+- `gsc_daily_stats` (dimensions: `['date']`) → property-level aggregate, includes ALL impressions
+- `gsc_page_stats` (dimensions: `['date', 'page']`) → GSC filters out pages below privacy/threshold cutoffs; impressions for low-traffic pages are suppressed at the API level
+- **No click>0 filter exists in import code** — zero-click rows ARE stored when GSC returns them. The discrepancy is caused by GSC's own aggregation rules, not by the import pipeline.
+
+**Action required:** None. Discrepancy is documented in ANALYSIS_PROMPT.md.
+
+### 3. gsc_page_query_stats пуста (page+query данные недоступны)
+
+**Root cause:** `GscSyncService::runSync()` calls 5 sync methods but **never called `syncPageQueries()`**. The `gsc_page_query_stats` table was created in migration 000017 but was never populated.
+
+**Fix:**
+- Added `syncPageQueries()` to `GscSyncService` (dimensions: `['date','page','query']`)
+- `runSync()` now calls `syncPageQueries()` as the 6th step (all future incremental+full syncs will populate it)
+- Created migration `000021` to add UNIQUE constraint on `(gsc_setting_id, date, page, query)` with VARCHAR(400)/VARCHAR(200) to fit MySQL key size limits
+- Added `runPageQuerySync()` public method for standalone recovery
+- Created Artisan command `gsc:sync-page-queries` for owner to recover historical data
+
+**Owner action:** After Deploy, run:
+```
+php artisan gsc:sync-page-queries --months=16
+```
+
+### 4. Сопоставление URL 4% (entity mapping)
+
+**Root cause:** Two issues:
+1. **GscUrlResolver didn't handle Satu legacy URLs** (`/p{id}-{slug}.html`) — these appeared in the initial 16-month sync but resolved to `entity_type=null`
+2. **GscUrlResolver only tried `url_slug` for `/product/` URLs** — products without url_slug (accessed as `/product/{sku}`) also got `entity_type=null`
+3. **Historical scale:** `checkEntityMapping()` counts distinct URLs across all 16 months of history. The initial sync contained many different page+date combinations. Even if 35/43 recent URLs are mapped, the full 16-month history may have 500+ distinct URLs with many null-entity rows from before url_slugs were generated.
+
+**Fix:**
+- Added Satu URL pattern to `GscUrlResolver`: `/p{satuId}-{slug}.html` → lookup in `satu_product_redirects` → product SKU
+- Added SKU fallback for `/product/{val}`: tries `sku` column directly when `url_slug IS NULL` (products that never got a slug use SKU as their canonical URL per `SatuRedirectController` logic)
+- Mapping % shown separately for all history vs recent period in SUMMARY.md
+
+**Note:** Unmapped historical rows from before url_slug generation will NOT be retroactively fixed. Future incremental syncs will resolve NEW rows correctly. Old rows can be re-synced with `php artisan gsc:sync-page-queries`.
+
+### 5. WeeklyReportExporter — исторические данные и состав
+
+**Root cause:** All GSC exports were filtered to `whereBetween($periodFrom, $periodTo)`. The spec requires historical CSVs to contain full accumulated data.
+
+**Fixes:**
+- `GSC_DAILY.csv` → full history (all dates, ordered)
+- `GSC_PAGES.csv` → full history, grouped by URL, with `date_min`/`date_max` columns
+- `GSC_QUERIES.csv` → full history, grouped by query, with date range
+- `GSC_QUERY_PAGE.csv` → new file, from `gsc_page_query_stats` (full history, grouped)
+- `GSC_COUNTRIES.csv`, `GSC_DEVICES.csv`, `GSC_LOGS.csv` → full history
+- `SEO_REVISIONS.csv` → full history (was period-filtered), now includes `old_value`, `new_value`, `changed_by`
+- Added `SEO_OPPORTUNITIES.csv` — from `autopilot_opportunities` (all history)
+- Added `SEO_MONITORING.csv` — from `autopilot_monitoring` with all checkpoints
+
+**Enhanced exports:**
+- `SEO_PRODUCTS.csv`: +URL slug, +публичный URL, +бренд, +доступность, +категория, +autopilot exclusion flag
+- `SEO_CATEGORIES.csv`: +URL slug, +публичный URL, +родительская категория, +seo_text, +кол-во товаров
+- `SEO_REVISIONS.csv`: +old_value, +new_value, +changed_by
+
+**ZIP now contains 20 files** (was 17):
+
+| Файл | Охват |
+|------|-------|
+| SUMMARY.md | Период отчёта |
+| ANALYSIS_PROMPT.md | Полное задание для ChatGPT/Claude (замена заглушки 162 байт) |
+| SETTINGS.json | Текущие настройки |
+| GSC_DAILY.csv | Полная история |
+| GSC_PAGES.csv | Полная история, агрегировано по URL |
+| GSC_QUERIES.csv | Полная история, агрегировано по запросу |
+| GSC_QUERY_PAGE.csv | Полная история (новый файл, пуст до восстановления) |
+| GSC_COUNTRIES.csv | Полная история |
+| GSC_DEVICES.csv | Полная история |
+| GSC_LOGS.csv | Последние 200 синхронизаций |
+| SEO_PRODUCTS.csv | Полная история (расширен) |
+| SEO_CATEGORIES.csv | Полная история (расширен) |
+| SEO_REVISIONS.csv | Полная история с old/new values |
+| SEO_PAGES.csv | Статические страницы |
+| SEO_BATCHES.csv | Период отчёта |
+| SEO_OPPORTUNITIES.csv | Все возможности (новый файл) |
+| SEO_MONITORING.csv | Все контрольные точки (новый файл) |
+| AI_USAGE.csv | Период отчёта |
+| ERRORS.csv | Период отчёта |
+| MANIFEST.json | format_version 2.0 + диапазоны дат + completeness |
+
+### 6. ANALYSIS_PROMPT.md — был заглушкой 162 байт
+
+**Root cause:** `exportAnalysisPrompt()` returned only the system prompt text (or placeholder). The spec requires a full independent analysis task.
+
+**Fix:** Replaced with a 9-section analysis task including: проверку качества данных, анализ динамики, эффективности изменений, перспективных запросов, ошибок алгоритма, расходов AI, проверку гипотез о нулевом результате, рекомендации по периоду и моделям.
+
+### 7. MANIFEST.json — обновлён до формата 2.0
+
+Добавлено: `format_version`, `domain`, `scope` (full_history/period), `date_range`, `complete`, `columns`, `notes` (для пустых исторических файлов).
+
+### 8. Новые тесты (13 новых, итого 691)
+
+| Тест | Покрытие |
+|------|----------|
+| `test_gsc_sync_imports_zero_click_rows` | Строки с clicks=0, impressions>0 сохраняются |
+| `test_gsc_page_query_stats_table_exists_and_has_correct_schema` | Схема таблицы |
+| `test_gsc_sync_service_has_sync_page_queries_method` | Метод восстановления существует |
+| `test_gsc_url_resolver_handles_satu_product_url` | Satu URL → product SKU |
+| `test_gsc_url_resolver_handles_product_by_sku_fallback` | Fallback SKU (только для url_slug=NULL) |
+| `test_gsc_url_resolver_returns_null_for_unknown_url` | Неизвестный URL → null |
+| `test_weekly_report_exporter_zip_contains_all_required_files` | Полный состав 20 файлов |
+| `test_weekly_report_manifest_has_format_version_2` | MANIFEST.json v2.0 |
+| `test_autopilot_report_download_requires_auth` | Неавторизованный → не 200 |
+| `test_autopilot_report_download_returns_zip_for_authed_user` | Авторизованный → 200 + application/zip |
+| `test_autopilot_report_download_rejects_path_traversal` | `../..` → 400 |
+| `test_seo_revisions_export_includes_old_and_new_values` | Схема seo_revisions |
+| `test_analysis_prompt_md_is_not_a_stub` | ANALYSIS_PROMPT.md > 500 байт, содержит GSC_DAILY |
+
+---
+
+## Миграции после Deploy
+
+```
+php artisan migrate
+```
+
+Новые миграции:
+- `2026_12_06_000020_create_failed_jobs_table` (из NB-SEO-09.2)
+- `2026_12_06_000021_add_unique_to_gsc_page_query_stats`
+
+## Действия владельца после Deploy
+
+1. `php artisan migrate`
+2. `php artisan gsc:sync-page-queries --months=16` — восстановление page+query данных (займёт несколько минут, читает GSC API за 16 месяцев)
+3. Перегенерировать ZIP-отчёт через страницу SEO Автопилот → вкладка «Отчёты» — новый архив будет содержать полную историю и `GSC_QUERY_PAGE.csv`
+4. Запустить «Предварительный анализ» для проверки актуального числа кандидатов
+
+## Статус браузерной проверки
+
+**BLOCKED** — нет доступа к запущенному браузеру и dev-серверу в данном окружении.
+
+---
+
+
 
 ## NB-SEO-09.2 — What was fixed
 

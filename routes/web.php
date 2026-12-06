@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\CatalogSyncController;
+use App\Http\Controllers\AutopilotReportDownloadController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\CartController;
 use App\Http\Controllers\CheckoutController;
@@ -71,3 +72,9 @@ Route::get('/checkout/done/{id}', [CheckoutController::class, 'done'])->name('ch
 // Locally-cached product images uploaded via POST /api/media/images
 Route::get('/media/images/{filename}', [CatalogSyncController::class, 'serveImage'])
     ->where('filename', '[a-f0-9]{24}\.(jpg|jpeg|png|webp|gif)');
+
+// Autopilot report download — private storage, auth required, streams file directly
+Route::get('/admin/reports/{id}/download', [AutopilotReportDownloadController::class, 'download'])
+    ->name('admin.reports.download')
+    ->where('id', '[0-9]+')
+    ->middleware('auth');

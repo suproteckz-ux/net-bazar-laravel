@@ -42,7 +42,7 @@ class AutopilotReport extends Model
         if ($this->status !== 'ready' || !$this->file_path) {
             return null;
         }
-        return Storage::url($this->file_path);
+        return route('admin.reports.download', $this->id);
     }
 
     public function fileSizeKb(): string
