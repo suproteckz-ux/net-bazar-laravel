@@ -21,6 +21,31 @@ Schedule::command('netbazar:catalog-import')
 // 300 s job timeout + worker overhead if the process crashes without unlocking.
 // Budget-limited jobs re-queue themselves to next day automatically (BudgetLimitException).
 // Paused-batch jobs release themselves back (5 min delay) until owner resumes.
+// SEO Autopilot daily cycle — fires at the minute matching run_time in autopilot_settings.
+// everyMinute() is used because schedule:run is already called every minute by the cron.
+// The closure is cheap (just reads settings + maybe dispatches 1 job).
+Schedule::call(function () {
+    try {
+        if (!\App\Models\AutopilotSetting::isEnabled()) return;
+        $time = \App\Models\AutopilotSetting::current()->run_time ?? '03:00';
+        if (now()->format('H:i') !== $time) return;
+        \App\Jobs\RunAutopilotCycleJob::dispatch();
+    } catch (\Throwable) {}
+})->everyMinute()->name('autopilot-daily-trigger')->withoutOverlapping(2);
+
+// SEO Autopilot weekly report — fires on the configured day + time.
+Schedule::call(function () {
+    try {
+        $s = \App\Models\AutopilotSetting::current();
+        if (!$s->is_enabled || !$s->weekly_report_enabled) return;
+        $dayMap = ['monday'=>1,'tuesday'=>2,'wednesday'=>3,'thursday'=>4,'friday'=>5,'saturday'=>6,'sunday'=>0];
+        $targetDay = $dayMap[$s->weekly_report_day] ?? 0;
+        if (now()->dayOfWeek !== $targetDay) return;
+        if (now()->format('H:i') !== ($s->weekly_report_time ?? '03:00')) return;
+        \App\Jobs\GenerateAutopilotReportJob::dispatch();
+    } catch (\Throwable) {}
+})->everyMinute()->name('autopilot-weekly-report-trigger')->withoutOverlapping(2);
+
 Schedule::command('queue:work', [
     'database',
     '--stop-when-empty',

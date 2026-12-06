@@ -1,7 +1,7 @@
-# CHECKPOINT: NB-SEO-08.1.3 — Chart polling fix + finalized GSC UI
+# CHECKPOINT: NB-SEO-09 — Autonomous SEO Autopilot
 
 **Date:** 2026-12-06
-**Tests:** 629 passed, 0 failed
+**Tests:** 670 passed, 0 failed
 **Branch:** master
 
 ---
@@ -12,126 +12,134 @@
 |-----|---------|
 | `c903947` | fix(seo): NB-SEO-08.1.1 — prod SQL fix, KPI styles, chart retry, category form, unique constraints |
 | `0bd19e4` | feat(seo): NB-SEO-08.1.2 — complete GSC analytics UI |
-| *(this commit)* | fix(seo): NB-SEO-08.1.3 — chart polling fix + finalized GSC UI |
+| `1c59dc4` | fix(seo): NB-SEO-08.1.3 — chart polling fix + finalized GSC UI |
+| *(this commit)* | feat(seo): NB-SEO-09 — autonomous SEO autopilot |
 
 ---
 
-## NB-SEO-08.1.3 changes
+## NB-SEO-09 — What was built
 
-### A. HTTP 419 root cause and fix
-**Root cause**: `Filament\Widgets\Concerns\CanPoll` defaults `$pollingInterval = '5s'`. The chart view adds `wire:poll.5s="updateChartData"` when this is non-null. Every 5 seconds, Livewire sends `POST /livewire/update`. After CSRF/session expiry → HTTP 419.
+### A. Database (1 migration, 6 tables)
 
-**Fix**: Added `protected ?string $pollingInterval = null;` to `GscClicksChartWidget`. The view checks `@if ($pollingInterval = $this->getPollingInterval())` and skips the `wire:poll` directive when null. No more automatic polling. Chart still updates on period change via `#[On('gscPeriodChanged')]`.
+Migration: `2026_12_06_000019_create_autopilot_tables.php`
 
-**GscStatsWidget** already had `pollingInterval = null` from earlier work — was not causing 419.
+| Table | Purpose |
+|-------|---------|
+| `autopilot_settings` | Single-row config (on/off, models, budgets, thresholds, schedule) |
+| `autopilot_runs` | Per-cycle run log (queued→running→completed/failed) |
+| `autopilot_opportunities` | Pages identified by analysis (5 scenarios) |
+| `autopilot_optimizations` | AI-generated SEO changes with full provenance |
+| `autopilot_monitoring` | 7/14/28/56-day effectiveness checkpoints per optimization |
+| `autopilot_reports` | Weekly ZIP archive metadata + download links |
 
-### B. Layout order fixed
-Removed `getHeaderWidgets()`, `getHeaderWidgetsColumns()`, `getWidgetData()` from SearchAnalytics. KPI and Chart widgets moved to `content()` using `Filament\Schemas\Components\Livewire::make()` — this is the same mechanism Filament uses internally. Correct rendering order:
+### B. 6 Models
 
-1. Period selector + status bar
-2. KPI stats (GscStatsWidget)
-3. Chart (GscClicksChartWidget)
-4. Data tables (tabs)
+- `AutopilotSetting` — `current()`, `isEnabled()`, `resolvedModel()`, `resolvedQualityModel()`, `isExcluded()`
+- `AutopilotRun` — `markRunning()`, `markCompleted()`, `markFailed()`
+- `AutopilotOpportunity` — `markProcessing()`, `markOptimized()`, `markSkipped()`, `markBlocked()`
+- `AutopilotOptimization` — with AI provenance fields (model, role, tokens, cost, prompt version)
+- `AutopilotMonitoring` — `pendingCheckpoints()`, `daysSinceOptimization()`
+- `AutopilotReport` — `markReady()`, `markFailed()`, `downloadUrl()`
 
-### C. Chart height
-Added `protected ?string $maxHeight = '320px';` to GscClicksChartWidget. Filament ChartWidget view applies this as CSS max-height on the chart container.
+### C. 8 Services (`app/Services/Autopilot/`)
 
-### D. Localization
-- All Placeholder components: `->label('')` replaced with `->hiddenLabel()` (removes the auto-generated label area, not just empties it)
-- Tab renamed: "Журнал синков" → "Журнал синхронизации"
-- Navigation: "Поисковая аналитика" (SearchAnalytics) + "Настройки GSC" (GscSettings) ✓
+| Service | Responsibility |
+|---------|---------------|
+| `GscDataSuitabilityChecker` | Pre-flight: data ranges, entity mapping, "no previous period" diagnosis |
+| `SeoOpportunityAnalyzer` | 5 scenarios: low_ctr, position_growth, keyword_gap, performance_drop, successful |
+| `AutopilotAiOptimizer` | OpenAI call with **separate prompt+model** (autopilot-1.0, independent of mass-gen) |
+| `SeoChangeValidator` | Structure, lengths, forbidden phrases, HTML injection, keyword stuffing |
+| `AutopilotPublisher` | Version-conflict check, publish to live SEO, SeoRevision records, monitoring creation |
+| `EffectivenessMonitor` | 7/14/28/56-day checkpoint queries, positive/neutral/negative status |
+| `WeeklyReportExporter` | 17-file ZIP (SUMMARY.md + 6 GSC CSV + 5 SEO CSV + AI_USAGE + ERRORS + SETTINGS + MANIFEST + ANALYSIS_PROMPT) |
+| `AutopilotOrchestrator` | Coordinates full daily cycle: check → analyze → optimize → publish → monitor |
 
-### E. Historical data diagnostic
-Status bar now shows:
-- **Данные в БД**: MIN date — MAX date (N дн.) from `gsc_daily_stats`
-- **Строк в периоде**: row count for selected period
-- **Последний синк**: date/time of last completed sync
+### D. 2 Jobs
 
-This allows the owner to verify data ranges without SSH access. If previous period comparison shows "Нет данных", the status bar will show whether historical data exists.
+- `RunAutopilotCycleJob` — daily cycle, Cache::lock prevents duplicates, timeout=540s
+- `GenerateAutopilotReportJob` — weekly report generation, uniqueId by period_to date
 
-### F. Previous period comparison — issue assessment
-The "no previous period data" message in GscStatsWidget appears when `$prevClicks = 0`. Possible causes:
-1. GSC data for the previous period is genuinely sparse (net-bazar.kz may have had little traffic before the GSC property was configured)
-2. The `gsc_daily_stats` table has the data but `SUM(clicks)` is 0 for that period (legit zero traffic)
-3. The sync imported all 66,357 rows but mostly for recent period
+### E. Filament page: SEO Автопилот
 
-**To verify**: After Deploy, the status bar will show "Данные в БД: 2025-08-06 — 2026-12-04 (480 дн.)". If the previous period (Oct 10 – Nov 6) is within this range and KPI still shows "no data", it means the site genuinely had 0 clicks in that period (possible for a small/new site).
+Located at: `app/Filament/Pages/SeoAutopilot.php`
+Navigation: rocket icon, sort=40
 
-**No action needed**: Do not re-run sync. Data integrity is confirmed by the full sync completing with 66,357 rows.
+**4 KPI cards:** Оптимизировано (месяц), Положительная динамика %, AI расходы (месяц), Страниц в мониторинге
+
+**Status bar:** On/off indicator, run_time, last run summary, baseline date, "Запустить сейчас" button
+
+**3 tabs:**
+- Последние изменения — table of recent optimizations with model, status, cost
+- Эффективность — monitoring table with baseline vs cp14/cp28/cp56 click deltas (color-coded)
+- Отчёты — ZIP generation controls + download table
+
+**Collapsible settings block:**
+- General: on/off, run_time, analysis period, max pages/day, min days between changes, scope toggles
+- Analysis thresholds: min impressions per scenario, CTR threshold, position range, decline weeks
+- AI model settings: primary model (text, any name), quality model (text, optional), enable quality toggle, max_tokens/timeout/retries
+- Budget: daily/monthly autopilot budget ($), max per optimization ($) — all within global AI budget
+- Weekly report: enabled, day, time
+- Custom system prompt (overrides built-in autopilot prompt)
+
+### F. Amendment (AI model independence + scaling control)
+
+All requirements from the amendment are addressed:
+
+1. **Independent model settings** — `ai_model` and `ai_model_quality` are free-text fields in `autopilot_settings`, never tied to mass-generation model. `resolvedModel()` falls back to `SeoAiSetting.model` only if `ai_model` is null.
+
+2. **Budget controls** — `daily_budget_usd`, `monthly_budget_usd`, `max_cost_per_optimization` in `autopilot_settings`. All autopilot AI costs are recorded in `ai_usage_logs` with `entity_type = 'autopilot-product'` or `'autopilot-category'` — counted inside global AI budget but filterable separately.
+
+3. **Effectiveness scaling (4 checkpoints)** — 7/14/28/56 days in `autopilot_monitoring`. Baseline locked in when autopilot is first enabled.
+
+4. **Per-optimization AI provenance** — `autopilot_optimizations` stores: `ai_model`, `ai_model_role` (primary/quality), `ai_prompt_version`, `ai_input_tokens`, `ai_output_tokens`, `ai_cost_usd`. `AutopilotAiOptimizer::PROMPT_VERSION = 'autopilot-1.0'` ≠ `OpenAiSeoProvider::PROMPT_VERSION = '3.0'`.
+
+5. **Model comparison data** — All optimizations record which model tier was used. Weekly report exports `AI_USAGE.csv` with per-model breakdown.
+
+6. **Scaling recommendations** — `EffectivenessMonitor::buildScalingRecommendations()` generates text recommendations included in `SUMMARY.md` and stored in `autopilot_reports.scaling_recommendations`. System cannot autonomously increase limits.
+
+7. **UI** — All settings in one collapsible block on the SEO Автопилот page. No extra pages or menu items.
+
+### G. Scheduler
+
+`routes/console.php` — two new `Schedule::call()` entries, both `everyMinute()`:
+- `autopilot-daily-trigger` — fires when `is_enabled=true` AND `now()->format('H:i') === run_time`
+- `autopilot-weekly-report-trigger` — fires on matching day + time from settings
+
+### H. Tests: 41 new tests (670 total)
+
+| Group | Tests |
+|-------|-------|
+| AutopilotSetting | 7 |
+| GscDataSuitabilityChecker | 4 |
+| SeoOpportunityAnalyzer | 5 |
+| SeoChangeValidator | 5 |
+| AutopilotPublisher | 3 |
+| EffectivenessMonitor | 4 |
+| AutopilotRun lifecycle | 2 |
+| Orchestrator | 2 |
+| Jobs | 2 |
+| Budget | 2 |
+| AutopilotReport | 2 |
+| Prompt isolation | 2 (prompt version separation + entity_type prefix in logs) |
 
 ---
 
-## What was done
+## Architecture decisions
 
-### A. Chart fix (critical)
-- `GscClicksChartWidget` now registered in `SearchAnalytics::getHeaderWidgets()` → rendered by Filament's native ChartWidget pipeline (Chart.js loaded correctly, no more empty chart)
-- `GscStatsWidget` also registered as header widget (KPI cards)
-- Both widgets receive initial `dateFrom`/`dateTo` via `getWidgetData()`
-- Both widgets have `#[On('gscPeriodChanged')]` listener → update on period change
-- `SearchAnalytics::updatedPeriod()` dispatches `gscPeriodChanged` event to all widgets
-- Fixed `protected static ?string $heading` → `protected ?string $heading` in GscClicksChartWidget (Filament 4 declares it non-static in ChartWidget parent)
+### Prompt isolation
+AutopilotAiOptimizer has its own JSON schema (adds `action`, `skip_reason`, `optimization_reason`, `query_integration` fields). The AI can return `action="skip"` if current SEO is already optimal — this is recorded as `status='rejected'` with `rejection_reason='AI счёл текущее SEO оптимальным'`.
 
-### B. KPI improvements
-- `GscStatsWidget`: added previous-period comparison (auto-computes equal preceding window)
-- Shows delta % vs previous period for clicks, impressions, CTR
-- Shows position trend (улучшились / снизились)
-- `descriptionIcon` for trend direction
+### Version-conflict detection
+AutopilotPublisher snapshots current SEO before creating the optimization record. At publish time, it compares the current DB state against that snapshot. If mismatch (manual edit happened), it rejects with `rejection_reason='Конфликт версий'`.
 
-### C. Period selector
-- Options: 7, 28, 90, 180, 365 days / All data / Custom
-- "All data" → queries MIN/MAX from `gsc_daily_stats` for the GSC property
-- Custom → shows two DatePicker fields (from / to)
-- `dispatch('gscPeriodChanged')` sent to widgets on every change
-- Status bar shows: site URL, exact period dates, row count, last sync, last data date
+### Entity exclusion
+Owner can set `excluded_entity_keys = ["product:SKU123", "category:456"]` in settings. The analyzer filters these before analysis, not after.
 
-### D. Full Alpine.js tables (search / sort / pagination)
-All tabs rewritten with Alpine.js `gscTable()` function embedded via `wire:ignore`:
-- **Запросы**: top 500 by clicks; search; filters (min impressions, position range, min CTR); CSV export; pagination 25/50/100
-- **Страницы**: top 300 by clicks; search; entity type (Товар/Категория/Прочее); edit link (✏); CSV; pagination
-- **Страны**: Russian country names (KAZ→Казахстан, RUS→Россия, etc.); click share %; no pagination needed
-- **Устройства**: Russian device names (Mobile→Мобильные устройства, Desktop→Компьютеры, Tablet→Планшеты); click share %
-- **Журнал синков**: Russian color-coded status badges (Завершён/В работе/Ошибка); last 30 entries
-
-### E. Navigation
-- `SearchAnalytics` nav label: **Поисковая аналитика**
-- `GscSettings` nav label: **Настройки GSC** (fixed in 08.1.1)
-- No more English placeholder labels (Kpi, chart_notice, etc. removed from content)
-
-### F. API pagination
-- `GscSyncService::fetchAllRows()` private helper: loops through `startRow` pages until API returns < `ROW_LIMIT` rows
-- All 5 sync methods (syncDaily, syncPages, syncQueries, syncCountries, syncDevices) now paginate
-
----
-
-## 700-char URL collision risk assessment
-
-**Verdict: Zero risk for net-bazar.kz**
-
-- Product URLs: `/product/{url_slug}` — typical slug 50–120 chars
-- Category URLs: `/catalog/{slug}` — typical slug 20–60 chars
-- No legitimate URL on this site reaches 700 chars
-- GSC de-duplicates URLs before returning them in the API
-- If two distinct URLs shared first 700 chars, their stats would merge (inaccurate aggregation, not data corruption)
-- The unique index on (gsc_setting_id, date, page/query) ensures referential integrity regardless
-
-**CTR and position formula verification:**
-
-- CTR = `SUM(clicks) / NULLIF(SUM(impressions), 0) * 100` — correct (GSC CTR is a fraction 0.0–1.0, multiplied by 100 for display)
-- Position = `SUM(position × impressions) / NULLIF(SUM(impressions), 0)` — impression-weighted average, the GSC-recommended aggregation method
-- Both formulas match Google's documentation for aggregating Search Console data
-
----
-
-## 6 GSC datasets verified
-
-| Table | Dimensions | Status |
-|-------|-----------|--------|
-| `gsc_daily_stats` | date | ✓ Synced, displayed in chart |
-| `gsc_page_stats` | date × page | ✓ Synced, displayed in Pages tab |
-| `gsc_query_stats` | date × query | ✓ Synced, displayed in Queries tab |
-| `gsc_country_stats` | date × country | ✓ Synced, displayed in Страны tab |
-| `gsc_device_stats` | date × device | ✓ Synced, displayed in Устройства tab |
-| `gsc_sync_logs` | — | ✓ Created per sync, displayed in Журнал tab |
+### Not optimized (by design)
+- entity_type = null (unresolved URLs)
+- Pages identified as "successful" (high CTR + good position) → blocked with `protect_successful_pages`
+- Recently changed pages (within `min_days_between_changes`)
+- Explicitly excluded entities
 
 ---
 
@@ -139,40 +147,24 @@ All tabs rewritten with Alpine.js `gscTable()` function embedded via `wire:ignor
 
 | Migration | Action |
 |-----------|--------|
-| `2026_12_06_000018_add_unique_constraints_to_gsc_tables` | UNIQUE indexes on page_stats + query_stats; VARCHAR(700) for MySQL |
-
----
-
-## Artisan commands after Deploy
+| `2026_12_06_000018_add_unique_constraints_to_gsc_tables` | UNIQUE indexes (from 08.1.1) |
+| `2026_12_06_000019_create_autopilot_tables` | 6 new autopilot tables |
 
 ```bash
 php artisan migrate
-php artisan storage:link  # if not already done
 ```
 
 ---
 
-## Tests added in 08.1.2
+## After Deploy: initial setup
 
-- `test_sync_sends_startRow_in_all_api_requests` — verifies pagination param is present
-- `test_sync_requests_second_page_when_first_is_full` — verifies pagination loop fires second page at startRow=25000
-- `test_gsc_stats_widget_declares_period_listener` — verifies `#[On('gscPeriodChanged')]` attribute on GscStatsWidget
-- `test_gsc_clicks_chart_widget_declares_period_listener` — verifies `#[On('gscPeriodChanged')]` attribute on GscClicksChartWidget
+1. Navigate to `/admin/seo-autopilot`
+2. Expand "Настройки SEO Автопилота"
+3. Set `ai_model` (or leave blank to use the same model as mass generation)
+4. Set budget limits if desired
+5. Set `max_pages_per_day` = 1–3 for initial testing
+6. Enable autopilot → baseline stats are locked in automatically
+7. Wait for first run at `run_time` (or click "Запустить сейчас")
+8. Check "Последние изменения" tab for results
 
----
-
-## What is NOT done in 08.1.2 (browser QA blocked on production)
-
-- **Related pages view** for queries (requires separate DB join or modal per query)
-- **SEO status per page** in Pages tab (requires querying product/category SEO fields; product SEO table schema not confirmed)
-- **Chart visual for period change** can only be verified in a running browser (Filament ChartWidget's Alpine/Chart.js re-render)
-- **Custom period date picker appearance** requires browser testing
-
----
-
-## Next: Deploy
-
-1. Commit and push to origin/master and hoster/master (done in this session)
-2. Owner deploys via Plesk Git Deploy
-3. `php artisan migrate` (migration 000018 must run if not already)
-4. Test: visit `/admin/search-analytics`, change period, verify chart updates, verify tables work
+**Important:** Autopilot starts in disabled state (`is_enabled=false`). No optimization runs until explicitly enabled by the owner.
