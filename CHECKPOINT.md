@@ -1,7 +1,7 @@
-# CHECKPOINT: NB-SEO-09 — Autonomous SEO Autopilot
+# CHECKPOINT: NB-SEO-09.1 — Fix Filament autopilot page rendering
 
 **Date:** 2026-12-06
-**Tests:** 670 passed, 0 failed
+**Tests:** 672 passed, 0 failed
 **Branch:** master
 
 ---
@@ -13,7 +13,36 @@
 | `c903947` | fix(seo): NB-SEO-08.1.1 — prod SQL fix, KPI styles, chart retry, category form, unique constraints |
 | `0bd19e4` | feat(seo): NB-SEO-08.1.2 — complete GSC analytics UI |
 | `1c59dc4` | fix(seo): NB-SEO-08.1.3 — chart polling fix + finalized GSC UI |
-| *(this commit)* | feat(seo): NB-SEO-09 — autonomous SEO autopilot |
+| `080f6aa` | feat(seo): NB-SEO-09 — autonomous SEO autopilot |
+| *(this commit)* | fix(seo): NB-SEO-09.1 — fix Filament autopilot page rendering |
+
+---
+
+## NB-SEO-09.1 — What was fixed
+
+### Root cause
+
+`app/Filament/Pages/SeoAutopilot.php` had two wrong Filament 4 namespace imports:
+
+| Import | Was | Fixed to |
+|--------|-----|----------|
+| `Placeholder` | `Filament\Schemas\Components\Placeholder` (does not exist) | `Filament\Forms\Components\Placeholder` |
+| `Section` | `Filament\Forms\Components\Section` (Forms, not Schemas) | `Filament\Schemas\Components\Section` |
+
+The class `Filament\Schemas\Components\Placeholder` does not exist in Filament 4 — only `Filament\Forms\Components\Placeholder` does. This caused an HTTP 500 on every page load.
+
+The `Section` import was from the wrong namespace: outer page sections belong to `Filament\Schemas\Components\Section`, not `Filament\Forms\Components\Section`. The `Grid` and `Tabs` imports were already correct (`Filament\Schemas\Components`).
+
+### Reference
+
+Pattern taken from the working `SearchAnalytics.php` page which uses `\Filament\Forms\Components\Placeholder` (fully qualified inline) and `Filament\Schemas\Components\Section` (imported).
+
+### Tests added (2 new, 672 total)
+
+| Test | Coverage |
+|------|----------|
+| `test_seo_autopilot_page_renders_for_admin_with_empty_db` | HTTP 200, empty DB, autopilot off |
+| `test_seo_autopilot_page_all_tabs_accessible_when_autopilot_off` | HTTP 200 + all 3 tab labels visible |
 
 ---
 

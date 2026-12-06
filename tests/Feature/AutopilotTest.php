@@ -11,6 +11,7 @@ use App\Models\AutopilotReport;
 use App\Models\AutopilotRun;
 use App\Models\AutopilotSetting;
 use App\Models\GscSetting;
+use App\Models\User;
 use App\Services\Autopilot\AutopilotAiOptimizer;
 use App\Services\Autopilot\AutopilotOrchestrator;
 use App\Services\Autopilot\AutopilotPublisher;
@@ -752,6 +753,33 @@ class AutopilotTest extends TestCase
 
         $this->assertEquals('failed', $report->fresh()->status);
         $this->assertStringContainsString('ZIP creation', $report->fresh()->error_message);
+    }
+
+    // ─── Filament page rendering ─────────────────────────────────────
+
+    public function test_seo_autopilot_page_renders_for_admin_with_empty_db(): void
+    {
+        $admin = User::factory()->create(['is_admin' => true]);
+
+        // Empty DB: autopilot off (default), no runs, no optimizations, no reports, no monitoring
+        $response = $this->actingAs($admin)->get('/admin/seo-autopilot');
+
+        $response->assertStatus(200);
+    }
+
+    public function test_seo_autopilot_page_all_tabs_accessible_when_autopilot_off(): void
+    {
+        $admin = User::factory()->create(['is_admin' => true]);
+        AutopilotSetting::current()->update(['is_enabled' => false]);
+
+        // Page must load without 500 regardless of which tab is active
+        $response = $this->actingAs($admin)->get('/admin/seo-autopilot');
+
+        $response->assertStatus(200);
+        // Verify key tab labels appear in the rendered HTML
+        $response->assertSee('Последние изменения');
+        $response->assertSee('Эффективность');
+        $response->assertSee('Отчёты');
     }
 
     // ─── Prompt isolation ────────────────────────────────────────────
