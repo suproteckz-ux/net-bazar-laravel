@@ -55,6 +55,9 @@ class SeoStatsWidget extends StatsOverviewWidget
             $kaspiCatWithSeo = DB::table('kaspi_category_overrides')
                 ->whereNotNull('seo_title')->where('seo_title', '!=', '')
                 ->count();
+            $kaspiCatDrafts = DB::table('kaspi_category_overrides')
+                ->whereNotNull('draft_seo_title')->where('draft_seo_title', '!=', '')
+                ->count();
 
             $manualCatTotal = DB::table('manual_categories')->count();
             $manualCatWithSeo = DB::table('manual_categories')
@@ -76,7 +79,8 @@ class SeoStatsWidget extends StatsOverviewWidget
         } catch (\Throwable) {
             $totalActive = $withOverride = $complete = $partial = $autoOnly = 0;
             $aiDrafts = $pendingApproval = $published = $withEditorialDesc = 0;
-            $kaspiCatTotal = $kaspiCatWithSeo = $manualCatTotal = $manualCatWithSeo = 0;
+            $kaspiCatTotal = $kaspiCatWithSeo = $kaspiCatDrafts = 0;
+            $manualCatTotal = $manualCatWithSeo = 0;
             $pagesWithSeo = $aiErrors = 0;
         }
 
@@ -120,8 +124,8 @@ class SeoStatsWidget extends StatsOverviewWidget
                 ->color($withEditorialDesc > 0 ? 'info' : 'gray'),
 
             Stat::make('Kaspi-категорий', number_format($kaspiCatTotal, 0, '.', ' '))
-                ->description($kaspiCatWithSeo . ' с SEO (' . $pct($kaspiCatWithSeo, $kaspiCatTotal) . ')')
-                ->color('gray'),
+                ->description($kaspiCatWithSeo . ' опубл. · ' . $kaspiCatDrafts . ' черновиков (' . $pct($kaspiCatWithSeo, $kaspiCatTotal) . ')')
+                ->color($kaspiCatWithSeo > 0 ? 'success' : 'gray'),
 
             Stat::make('Страниц с SEO', number_format($pagesWithSeo, 0, '.', ' '))
                 ->description('Коммерческих страниц из 5')

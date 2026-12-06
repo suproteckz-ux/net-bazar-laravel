@@ -81,11 +81,11 @@ class OpenAiSeoProvider implements SeoAiProvider
         return $this->callApi($prompt, $systemMsg, 'product', $productData['sku'] ?? null, $productData, $cancelCheck);
     }
 
-    public function generateCategorySeo(array $categoryData): array
+    public function generateCategorySeo(array $categoryData, ?\Closure $cancelCheck = null): array
     {
         $prompt    = $this->buildCategoryPrompt($categoryData);
         $systemMsg = $this->customCategoryPrompt ?? $this->defaultCategorySystemPrompt();
-        return $this->callApi($prompt, $systemMsg, 'category', 'category-' . ($categoryData['id'] ?? 'unknown'), $categoryData);
+        return $this->callApi($prompt, $systemMsg, 'category', 'category-' . ($categoryData['id'] ?? 'unknown'), $categoryData, $cancelCheck);
     }
 
     // ─────────────────────────────────────────────────────────────────
@@ -433,11 +433,22 @@ PROMPT;
         if (!empty($data['path'])) {
             $lines[] = 'Путь в дереве: ' . $data['path'];
         }
+        if (!empty($data['subcategories'])) {
+            $lines[] = 'Подкатегории: ' . implode(', ', array_slice((array) $data['subcategories'], 0, 10));
+        }
         if (!empty($data['product_count'])) {
             $lines[] = 'Товаров в категории: ' . $data['product_count'];
         }
+        if (!empty($data['top_brands'])) {
+            $lines[] = 'Топ-бренды: ' . implode(', ', array_slice((array) $data['top_brands'], 0, 8));
+        }
+        if (!empty($data['price_min_kzt']) && !empty($data['price_max_kzt'])) {
+            $min = number_format((int) $data['price_min_kzt'], 0, '.', ' ');
+            $max = number_format((int) $data['price_max_kzt'], 0, '.', ' ');
+            $lines[] = "Диапазон цен: от {$min} до {$max} тенге";
+        }
         if (!empty($data['sample_products'])) {
-            $lines[] = 'Примеры товаров: ' . implode(', ', array_slice((array) $data['sample_products'], 0, 5));
+            $lines[] = 'Примеры товаров (от дешёвых): ' . implode(', ', array_slice((array) $data['sample_products'], 0, 8));
         }
 
         return implode("\n", $lines);

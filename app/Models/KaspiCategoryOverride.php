@@ -27,6 +27,16 @@ class KaspiCategoryOverride extends Model
         'draft_meta_description',
         'draft_h1',
         'draft_seo_text',
+        'ai_warnings',
+        'ai_missing_info',
+        'has_blocking_warnings',
+    ];
+
+    protected $casts = [
+        'ai_warnings'           => 'array',
+        'ai_missing_info'       => 'array',
+        'has_blocking_warnings' => 'boolean',
+        'seo_ai_generated'      => 'boolean',
     ];
 
     public function hasDraft(): bool

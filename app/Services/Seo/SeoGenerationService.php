@@ -190,14 +190,14 @@ class SeoGenerationService
      *
      * @throws \RuntimeException if category not found or generation fails
      */
-    public function generateForCategory(string $categoryId): array
+    public function generateForCategory(string $categoryId, bool $overwritePublished = false, ?\Closure $cancelCheck = null): array
     {
         $this->checkCostLimits();
 
         $category = DB::table('kaspi_categories as kc')
             ->leftJoin('kaspi_category_overrides as kco', 'kco.category_id', '=', 'kc.id')
             ->where('kc.id', $categoryId)
-            ->select('kc.id', 'kc.name', 'kc.path', 'kco.display_name')
+            ->select('kc.id', 'kc.name', 'kc.path', 'kco.display_name', 'kco.seo_status', 'kco.seo_title')
             ->first();
 
         if (!$category) {
@@ -208,12 +208,46 @@ class SeoGenerationService
             ->where('category_id', $categoryId)
             ->count();
 
+        // 8 representative in-stock product names for richer AI context
         $sampleProducts = DB::table('products as p')
             ->join('product_kaspi_categories as pkc', 'pkc.sku', '=', 'p.sku')
             ->where('pkc.category_id', $categoryId)
             ->where('p.present', 1)
-            ->limit(5)
+            ->orderBy('p.price_kzt', 'asc')
+            ->limit(8)
             ->pluck('p.name')
+            ->toArray();
+
+        // Top brands in this category
+        $topBrands = DB::table('products as p')
+            ->join('product_kaspi_categories as pkc', 'pkc.sku', '=', 'p.sku')
+            ->where('pkc.category_id', $categoryId)
+            ->where('p.present', 1)
+            ->whereNotNull('p.brand')
+            ->where('p.brand', '!=', '')
+            ->where('p.brand', '!=', 'No brand')
+            ->groupBy('p.brand')
+            ->orderByRaw('COUNT(*) DESC')
+            ->limit(8)
+            ->pluck('p.brand')
+            ->toArray();
+
+        // Price range (KZT) for present products
+        $priceStats = DB::table('products as p')
+            ->join('product_kaspi_categories as pkc', 'pkc.sku', '=', 'p.sku')
+            ->where('pkc.category_id', $categoryId)
+            ->where('p.present', 1)
+            ->where('p.price_kzt', '>', 0)
+            ->selectRaw('MIN(p.price_kzt) as min_price, MAX(p.price_kzt) as max_price')
+            ->first();
+
+        // Direct subcategory names (immediate children only — not full tree)
+        $subcategories = DB::table('kaspi_categories as kc')
+            ->leftJoin('kaspi_category_overrides as kco', 'kco.category_id', '=', 'kc.id')
+            ->where('kc.parent_id', $categoryId)
+            ->orderBy('kc.name')
+            ->limit(10)
+            ->pluck('kc.name')
             ->toArray();
 
         $categoryData = [
@@ -222,9 +256,17 @@ class SeoGenerationService
             'path'            => $category->path,
             'product_count'   => $productCount,
             'sample_products' => $sampleProducts,
+            'top_brands'      => $topBrands,
+            'price_min_kzt'   => $priceStats?->min_price ? (int) $priceStats->min_price : null,
+            'price_max_kzt'   => $priceStats?->max_price ? (int) $priceStats->max_price : null,
+            'subcategories'   => $subcategories,
         ];
 
-        $result = $this->ai->generateCategorySeo($categoryData);
+        $result = $this->ai->generateCategorySeo($categoryData, $cancelCheck);
+
+        $warnings    = (array) ($result['warnings'] ?? []);
+        $missingInfo = (array) ($result['missing_information'] ?? []);
+        $hasBlocking = $this->classifyBlockingWarning($warnings);
 
         // Save to DRAFT columns — live SEO (seo_title, meta_description, h1, seo_text) is not
         // touched until the owner explicitly publishes the draft via publishCategoryDraft().
@@ -237,12 +279,26 @@ class SeoGenerationService
                 'draft_seo_text'         => $result['editorial_description'],
                 'seo_ai_generated'       => true,
                 'seo_status'             => 'draft',
+                'ai_warnings'            => !empty($warnings) ? json_encode($warnings) : null,
+                'ai_missing_info'        => !empty($missingInfo) ? json_encode($missingInfo) : null,
+                'has_blocking_warnings'  => $hasBlocking,
                 'updated_at'             => now(),
             ]
         );
 
-        if (!empty($result['warnings'])) {
-            Log::info("SEO category generation warnings for category {$categoryId}", $result['warnings']);
+        if ($hasBlocking) {
+            Log::warning("SEO category generation: blocking warnings for category {$categoryId}", $warnings);
+        } elseif (!empty($warnings)) {
+            Log::info("SEO category generation warnings for category {$categoryId}", $warnings);
+        }
+
+        // Auto-publish when enabled in settings and no blocking warnings
+        if (!$hasBlocking && $this->autoPublishCategoriesEnabled()) {
+            try {
+                $this->publishCategoryDraft($categoryId);
+            } catch (\Throwable $e) {
+                Log::warning("Auto-publish category failed for {$categoryId}", ['error' => $e->getMessage()]);
+            }
         }
 
         return $result;
@@ -461,6 +517,15 @@ class SeoGenerationService
     {
         try {
             return (bool) SeoAiSetting::current()->auto_publish_on_success;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function autoPublishCategoriesEnabled(): bool
+    {
+        try {
+            return (bool) SeoAiSetting::current()->auto_publish_categories_on_success;
         } catch (\Throwable) {
             return false;
         }

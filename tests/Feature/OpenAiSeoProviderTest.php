@@ -439,7 +439,7 @@ class OpenAiSeoProviderTest extends TestCase
                         'warnings' => [], 'missing_information' => [],
                     ];
                 }
-                public function generateCategorySeo(array $d): array {
+                public function generateCategorySeo(array $d, ?\Closure $cancelCheck = null): array {
                     return ['seo_title' => '', 'meta_description' => '', 'h1' => '',
                         'editorial_description' => '', 'primary_keyword' => '',
                         'secondary_keywords' => [], 'search_intent' => 'commercial',

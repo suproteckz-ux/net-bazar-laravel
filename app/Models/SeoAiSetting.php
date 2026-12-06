@@ -24,6 +24,7 @@ class SeoAiSetting extends Model
         'system_prompt_product',
         'system_prompt_category',
         'auto_publish_on_success',
+        'auto_publish_categories_on_success',
         'connection_status',
         'connection_error',
         'last_verified_at',
@@ -38,7 +39,8 @@ class SeoAiSetting extends Model
         'monthly_limit_usd'   => 'decimal:4',
         'job_limit_usd'       => 'decimal:4',
         'batch_size'              => 'integer',
-        'auto_publish_on_success' => 'boolean',
+        'auto_publish_on_success'            => 'boolean',
+        'auto_publish_categories_on_success' => 'boolean',
         'last_verified_at'        => 'datetime',
     ];
 

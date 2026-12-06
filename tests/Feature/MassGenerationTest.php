@@ -411,7 +411,7 @@ class MassGenerationTest extends TestCase
                     'missing_information'   => [],
                 ];
             }
-            public function generateCategorySeo(array $categoryData): array { return []; }
+            public function generateCategorySeo(array $categoryData, ?\Closure $cancelCheck = null): array { return []; }
         };
 
         (new SeoGenerationService($provider))->generateForSku('BLOCK01');
@@ -440,7 +440,7 @@ class MassGenerationTest extends TestCase
                     'missing_information'   => ['Технические характеристики'],
                 ];
             }
-            public function generateCategorySeo(array $categoryData): array { return []; }
+            public function generateCategorySeo(array $categoryData, ?\Closure $cancelCheck = null): array { return []; }
         };
 
         (new SeoGenerationService($provider))->generateForSku('NONBLOCK01');
@@ -561,7 +561,7 @@ class MassGenerationTest extends TestCase
                     'warnings' => [], 'missing_information' => [],
                 ];
             }
-            public function generateCategorySeo(array $categoryData): array { return []; }
+            public function generateCategorySeo(array $categoryData, ?\Closure $cancelCheck = null): array { return []; }
         };
 
         // Cancel the batch so the check fires
@@ -599,7 +599,7 @@ class MassGenerationTest extends TestCase
                     'missing_information'   => [],
                 ];
             }
-            public function generateCategorySeo(array $categoryData): array { return []; }
+            public function generateCategorySeo(array $categoryData, ?\Closure $cancelCheck = null): array { return []; }
         };
 
         $svc = new SeoGenerationService($provider);
@@ -633,7 +633,7 @@ class MassGenerationTest extends TestCase
                     'missing_information'   => [],
                 ];
             }
-            public function generateCategorySeo(array $categoryData): array { return []; }
+            public function generateCategorySeo(array $categoryData, ?\Closure $cancelCheck = null): array { return []; }
         };
 
         $svc = new SeoGenerationService($provider);

@@ -217,6 +217,17 @@ class ManualCategoryResource extends Resource
                     ->label('Товаров')
                     ->getStateUsing(fn (ManualCategory $record) => $record->products()->count())
                     ->sortable(false),
+                Tables\Columns\TextColumn::make('seo_fill')
+                    ->label('SEO')
+                    ->getStateUsing(function (ManualCategory $record): string {
+                        $t   = !empty($record->seo_title)       ? '✓T ' : '—T ';
+                        $d   = !empty($record->seo_description) ? '✓D ' : '—D ';
+                        $h   = !empty($record->h1)              ? '✓H1 ' : '—H1 ';
+                        $txt = !empty($record->description)     ? '✓Txt' : '—Txt';
+                        return $t . $d . $h . $txt;
+                    })
+                    ->html()
+                    ->tooltip('Title / Description / H1 / SEO-текст'),
                 Tables\Columns\TextColumn::make('updated_at')
                     ->label('Изменена')
                     ->dateTime('d.m.Y H:i')

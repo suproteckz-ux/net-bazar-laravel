@@ -18,33 +18,6 @@ class EditSeoPageSetting extends EditRecord
     protected function getHeaderActions(): array
     {
         return [
-            Action::make('generate_seo')
-                ->label('Сгенерировать SEO')
-                ->icon('heroicon-o-sparkles')
-                ->color('primary')
-                ->requiresConfirmation()
-                ->modalHeading('Сгенерировать SEO для страницы?')
-                ->modalDescription('AI создаст черновик. Текущее SEO страницы не изменится до нажатия «Опубликовать черновик».')
-                ->action(function () {
-                    try {
-                        $service = app(SeoGenerationService::class);
-                        $service->generateForPage($this->record->page_key);
-                        $this->record = $this->record->fresh() ?? $this->record;
-                        $this->fillForm();
-                        Notification::make()
-                            ->title('AI-черновик создан')
-                            ->body('Проверьте раздел «AI Черновик SEO» и нажмите «Опубликовать черновик».')
-                            ->success()
-                            ->send();
-                    } catch (\Throwable $e) {
-                        Notification::make()
-                            ->title('Ошибка генерации SEO')
-                            ->body($e->getMessage())
-                            ->danger()
-                            ->send();
-                    }
-                }),
-
             Action::make('publish_draft')
                 ->label('Опубликовать черновик SEO')
                 ->icon('heroicon-o-cloud-arrow-up')

@@ -7,7 +7,7 @@ namespace App\Services\Seo;
 // without real API calls or cost. Does NOT use unconfirmed marketing claims.
 class MockSeoAiProvider implements SeoAiProvider
 {
-    public function generateCategorySeo(array $categoryData): array
+    public function generateCategorySeo(array $categoryData, ?\Closure $cancelCheck = null): array
     {
         $name  = $categoryData['name'] ?? 'Категория';
         $count = $categoryData['product_count'] ?? 0;

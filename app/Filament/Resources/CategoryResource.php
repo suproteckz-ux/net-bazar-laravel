@@ -3,7 +3,9 @@
 namespace App\Filament\Resources;
 
 use App\Filament\Resources\CategoryResource\Pages;
+use App\Jobs\GenerateCategorySeoJob;
 use App\Models\KaspiCategory;
+use App\Models\SeoGenerationBatch;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Textarea;
@@ -12,7 +14,9 @@ use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Tables;
+use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\HtmlString;
 
 class CategoryResource extends Resource
@@ -48,22 +52,134 @@ class CategoryResource extends Resource
                     ->label('Отображаемое название')
                     ->placeholder('—')
                     ->limit(50),
-                Tables\Columns\TextColumn::make('override.display_order')
-                    ->label('Порядок')
-                    ->placeholder('—')
-                    ->sortable(),
                 Tables\Columns\TextColumn::make('path')
                     ->label('Путь')
-                    ->limit(60),
-                Tables\Columns\IconColumn::make('override.seo_title')
+                    ->limit(60)
+                    ->toggleable(isToggledHiddenByDefault: true),
+
+                // SEO fill indicators: T D H1 Txt
+                Tables\Columns\TextColumn::make('seo_fill')
                     ->label('SEO')
+                    ->getStateUsing(function (KaspiCategory $record): string {
+                        $o = $record->override;
+                        $t   = !empty($o?->seo_title)       ? '✓T ' : '—T ';
+                        $d   = !empty($o?->meta_description) ? '✓D ' : '—D ';
+                        $h   = !empty($o?->h1)               ? '✓H1 ' : '—H1 ';
+                        $txt = !empty($o?->seo_text)         ? '✓Txt' : '—Txt';
+                        return $t . $d . $h . $txt;
+                    })
+                    ->html()
+                    ->tooltip('Title / Description / H1 / SEO-текст'),
+
+                // Pending draft indicator
+                Tables\Columns\IconColumn::make('has_draft')
+                    ->label('Черновик')
+                    ->getStateUsing(fn (KaspiCategory $record): bool => !empty($record->override?->draft_seo_title))
                     ->boolean()
-                    ->trueIcon('heroicon-o-check-circle')
-                    ->falseIcon('heroicon-o-x-circle')
-                    ->getStateUsing(fn ($record) => (bool) optional($record->override)->seo_title),
+                    ->trueIcon('heroicon-o-clock')
+                    ->falseIcon('heroicon-o-minus-circle')
+                    ->trueColor('warning')
+                    ->falseColor('gray')
+                    ->tooltip('Есть неопубликованный AI-черновик'),
+
+                // Warning indicator
+                Tables\Columns\TextColumn::make('warning_level')
+                    ->label('⚠')
+                    ->getStateUsing(function (KaspiCategory $record): ?string {
+                        $o = $record->override;
+                        if (!$o) return null;
+                        if ($o->has_blocking_warnings) return '⛔';
+                        $warnings = is_array($o->ai_warnings) ? array_filter($o->ai_warnings) : [];
+                        return !empty($warnings) ? '⚠' : null;
+                    })
+                    ->placeholder('—')
+                    ->color(fn (?string $state) => match($state) {
+                        '⛔' => 'danger',
+                        '⚠' => 'warning',
+                        default => null,
+                    })
+                    ->tooltip(fn (?string $state) => match($state) {
+                        '⛔' => 'Блокирующие предупреждения AI',
+                        '⚠' => 'Информационные предупреждения AI',
+                        default => 'Нет предупреждений',
+                    }),
+
+                Tables\Columns\TextColumn::make('override.seo_status')
+                    ->label('Статус SEO')
+                    ->badge()
+                    ->formatStateUsing(fn (?string $state) => match($state) {
+                        'draft'     => 'Черновик',
+                        'published' => 'Опубликовано',
+                        default     => '—',
+                    })
+                    ->color(fn (?string $state) => match($state) {
+                        'draft'     => 'warning',
+                        'published' => 'success',
+                        default     => 'gray',
+                    }),
             ])
             ->defaultSort('name')
-            ->filters([])
+            ->filters([
+                SelectFilter::make('seo_status')
+                    ->label('Статус SEO')
+                    ->options([
+                        'none'      => 'Нет SEO',
+                        'draft'     => 'Черновик',
+                        'published' => 'Опубликовано',
+                    ])
+                    ->query(function (Builder $query, array $data): Builder {
+                        $value = $data['value'] ?? null;
+                        if (!$value) return $query;
+                        if ($value === 'none') {
+                            return $query->whereDoesntHave('override', fn ($q) => $q->whereNotNull('seo_title')->where('seo_title', '!=', ''));
+                        }
+                        return $query->whereHas('override', fn ($q) => $q->where('seo_status', $value));
+                    }),
+
+                SelectFilter::make('has_draft')
+                    ->label('Черновик')
+                    ->options([
+                        '1' => 'Есть черновик',
+                        '0' => 'Нет черновика',
+                    ])
+                    ->query(function (Builder $query, array $data): Builder {
+                        $value = $data['value'] ?? null;
+                        if ($value === null || $value === '') return $query;
+                        if ($value === '1') {
+                            return $query->whereHas('override', fn ($q) => $q->whereNotNull('draft_seo_title')->where('draft_seo_title', '!=', ''));
+                        }
+                        return $query->where(fn ($q) => $q
+                            ->whereDoesntHave('override')
+                            ->orWhereHas('override', fn ($q2) => $q2->whereNull('draft_seo_title')->orWhere('draft_seo_title', ''))
+                        );
+                    }),
+
+                SelectFilter::make('warnings')
+                    ->label('Предупреждения AI')
+                    ->options([
+                        'blocking' => 'Блокирующие',
+                        'any'      => 'Любые',
+                        'none'     => 'Без предупреждений',
+                    ])
+                    ->query(function (Builder $query, array $data): Builder {
+                        $value = $data['value'] ?? null;
+                        if (!$value) return $query;
+                        return match($value) {
+                            'blocking' => $query->whereHas('override', fn ($q) => $q->where('has_blocking_warnings', true)),
+                            'any'      => $query->whereHas('override', fn ($q) =>
+                                $q->whereNotNull('ai_warnings')
+                                  ->whereNotIn('ai_warnings', ['null', '[]', '""', ''])
+                            ),
+                            'none'     => $query->whereHas('override', fn ($q) =>
+                                $q->where(fn ($q2) =>
+                                    $q2->whereNull('ai_warnings')
+                                       ->orWhereIn('ai_warnings', ['null', '[]', '""', ''])
+                                )->where('has_blocking_warnings', false)
+                            ),
+                            default    => $query,
+                        };
+                    }),
+            ])
             ->actions([
                 EditAction::make(),
             ])

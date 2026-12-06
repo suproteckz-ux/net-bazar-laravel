@@ -642,10 +642,11 @@ class SeoProductResource extends Resource
                                   ->whereNotIn('ai_warnings', ['null', '[]', '""', ''])
                             ),
                             'none'     => $query->whereHas('seoOverride', fn ($q) =>
-                                $q->where(fn ($x) =>
-                                    $x->whereNull('has_blocking_warnings')
-                                      ->orWhere('has_blocking_warnings', false)
-                                )
+                                $q->where('has_blocking_warnings', false)
+                                  ->where(fn ($x) =>
+                                      $x->whereNull('ai_warnings')
+                                        ->orWhereIn('ai_warnings', ['null', '[]', '""', ''])
+                                  )
                             ),
                             default    => $query,
                         };
