@@ -1,3 +1,149 @@
+# CHECKPOINT: NB-SEO-09.5 — Fix GSC coverage and autopilot candidate selection
+
+**Date:** 2026-12-07
+**Tests:** 707 passed, 0 failed
+**Branch:** master
+
+---
+
+## Commits in this session
+
+| SHA | Message |
+|-----|---------|
+| `080f6aa` | feat(seo): NB-SEO-09 — autonomous SEO autopilot |
+| `2771fd5` | fix(seo): NB-SEO-09.1 — fix Filament autopilot page rendering |
+| `ce61daa` | fix(seo): NB-SEO-09.2 — report export fix and autopilot acceptance |
+| `d0e6c98` | fix(seo): NB-SEO-09.3 — restore GSC data completeness and secure report downloads |
+| `e38e0b7` | fix(seo): NB-SEO-09.4 — memory-efficient resumable GSC page-query import |
+| *(this commit)* | fix(seo): NB-SEO-09.5 — fix GSC coverage and autopilot candidate selection |
+
+---
+
+## NB-SEO-09.5 — Root causes and fixes
+
+### 1. GSC page_stats / query_stats capped at exactly 25000 rows
+
+**Root cause:** `syncPages()` and `syncQueries()` used `fetchAllRows()` with the full 16-month date range. For the `['date', 'page']` and `['date', 'query']` dimensions over 16 months, the GSC Search Analytics API's internal aggregate result set is exhausted at ~25000 unique combinations. A second `startRow=25000` request returns 0 rows — not because the page is empty, but because the API's pre-computed sorted result set ends there. The ровно 25000 строк in both tables is the diagnostic indicator of this cap.
+
+**Fix:** Refactored `syncPages()` and `syncQueries()` to use the same day-by-day streaming architecture built in NB-SEO-09.4 for page+query. Each calendar day is queried separately; the API's per-day result set is small and never hits the aggregate cap.
+
+**Architecture:** Extracted generic `syncForDate()` and `syncForDateRange()` private helpers. `syncPageQueries()`, `syncPages()`, and `syncQueries()` all use `syncForDateRange()` — no code duplication. `fetchAllRows()` is kept for small-cardinality dimensions: `['date']`, `['date','country']`, `['date','device']`.
+
+**New recovery commands:**
+- `php artisan gsc:sync-page-stats --months=16` — re-imports page stats day-by-day, checkpoint-resumable
+- `php artisan gsc:sync-query-stats --months=16` — re-imports query stats day-by-day, checkpoint-resumable
+
+Checkpoint keys: `gsc_ps_ckpt_{id}` and `gsc_qs_ckpt_{id}` (30-day TTL, same contract as NB-SEO-09.4).
+
+### 2. URL entity mapping — existing stale null rows
+
+**Root cause:** Rows imported before NB-SEO-09.3 (before Satu URL and SKU fallback were added) have `entity_type=NULL` even for URLs the resolver can now handle. 3632/3787 unresolved rows from the initial sync remain null.
+
+**Fix:** Added `GscSyncService::remapEntities()` — pure DB operation that re-runs GscUrlResolver on all `gsc_page_stats` rows with `entity_type IS NULL`, batched in 500-row chunks to avoid memory issues.
+
+**New command:** `php artisan gsc:remap-entities`
+
+### 3. Analysis period uses `today - 2` instead of last available GSC date
+
+**Root cause:** `SeoOpportunityAnalyzer::analyze()` set `$dateTo = Carbon::today()->subDays(2)`. When GSC data lags more than 2 days (common on Mondays and after weekends), the full 28-day analysis window falls partially outside actual data. With `dateTo = 2026-12-05` but GSC data ending `2026-12-04`, the effective window is 27 data-days rather than 28.
+
+**Fix:** `$dateTo` is now `MAX(date)` from `gsc_daily_stats`. Falls back to `today - 2` if the table is empty. Ensures the analysis window always sits inside available data.
+
+### 4. Category name empty in SEO_PRODUCTS.csv
+
+**Root cause:** `exportSeoProducts()` joined `kaspi_categories` via `products.source_category_id`. The `products.source_category_id` column references `source_categories.id` (a string slug), NOT `kaspi_categories.id`. The join never matched.
+
+**Fix:** Replaced with a correlated subquery through the `product_kaspi_categories` junction table:
+```sql
+(SELECT kc.name FROM product_kaspi_categories pkc
+ JOIN kaspi_categories kc ON kc.id = pkc.category_id
+ WHERE pkc.sku = p.sku LIMIT 1) as category_name
+```
+
+### 5. Product count in SEO_CATEGORIES.csv used wrong table
+
+**Root cause:** Subquery `SELECT COUNT(*) FROM products WHERE source_category_id = kco.category_id` — same wrong join as above; `source_category_id` doesn't reference `kaspi_categories`.
+
+**Fix:** `SELECT COUNT(*) FROM product_kaspi_categories WHERE category_id = kco.category_id`
+
+### 6. GSC_PAGES / GSC_QUERIES lacked daily granularity
+
+**Root cause:** `exportGscPages()` and `exportGscQueries()` grouped all history into one row per URL/query, losing the temporal dimension. This prevented analysts from detecting trends and comparing time periods.
+
+**Fix:** Changed to daily-granular export — one row per `(date, page)` or `(date, query)`. `gsc_page_stats` and `gsc_query_stats` already store data at daily granularity; no aggregation needed. Same change applied to `GSC_QUERY_PAGE.csv`. Column headers updated (`Дата` as first column); MANIFEST.json columnMap updated.
+
+### 7. Stale "running" sync log after OOM/timeout
+
+**Root cause:** An OOM crash from the original page+query sync left a sync log with `status='running'` and no `completed_at`. This appeared as an active sync in the admin logs.
+
+**Fix:** Added `GscSyncService::markStaleSyncLogs()` — marks any `running` logs older than `LOCK_TTL` (2 hours) as `interrupted` with an explanatory error message. Called at the start of `runSync()` and `runStandaloneSync()`. Logs are NOT deleted — history is preserved.
+
+### 8. Daily GSC sync missing from scheduler
+
+**Root cause:** `routes/console.php` had no schedule for GSC incremental sync. Data was only updated manually via the admin panel "Запустить синхронизацию" button.
+
+**Fix:**
+- Created `app/Console/Commands/GscIncrementalSync.php` — wraps `runIncrementalSync()`, exits gracefully if no active setting
+- Added to scheduler: `gsc:sync-incremental` daily at 02:00 with `withoutOverlapping(60)->runInBackground()`
+
+---
+
+## Changes summary
+
+| File | Type | Change |
+|------|------|--------|
+| `app/Services/Gsc/GscSyncService.php` | Modified | Day-by-day for pages+queries; generic helpers; recovery methods; stale log cleanup |
+| `app/Console/Commands/GscSyncPageStats.php` | New | Recovery for gsc_page_stats |
+| `app/Console/Commands/GscSyncQueryStats.php` | New | Recovery for gsc_query_stats |
+| `app/Console/Commands/GscIncrementalSync.php` | New | Daily scheduler trigger |
+| `app/Console/Commands/GscRemapPageEntities.php` | New | Entity re-resolution (no API) |
+| `app/Services/Autopilot/SeoOpportunityAnalyzer.php` | Modified | Use MAX(date) as dateTo |
+| `app/Services/Autopilot/WeeklyReportExporter.php` | Modified | Category join fix, product_count fix, daily GSC granularity |
+| `routes/console.php` | Modified | Daily gsc:sync-incremental at 02:00 |
+| `tests/Feature/GscSyncServiceTest.php` | Modified | 8 new tests (699→707) |
+
+---
+
+## Tests added (`tests/Feature/GscSyncServiceTest.php`)
+
+8 new tests (699 → 707 total):
+1. `test_sync_pages_sends_single_day_requests` — each page-stats API call spans exactly one day
+2. `test_sync_queries_sends_single_day_requests` — each query-stats API call spans exactly one day
+3. `test_stale_running_sync_log_is_marked_interrupted` — stale running log cleaned up at next sync start
+4. `test_page_stats_recovery_uses_checkpoint` — checkpoint cleared on successful page-stats recovery
+5. `test_query_stats_recovery_uses_checkpoint` — checkpoint cleared on successful query-stats recovery
+6. `test_remap_entities_resolves_null_rows` — remapEntities() resolves resolvable URLs, skips unknowns
+7. `test_opportunity_analyzer_uses_last_available_gsc_date` — dateTo = MAX(date) from gsc_daily_stats
+8. `test_incremental_sync_is_scheduled` — gsc:sync-incremental present in Laravel scheduler
+
+**Modified test:**
+- `test_sync_requests_second_page_when_first_is_full` — updated to use PQ_PAGE_SIZE (1000) instead of ROW_LIMIT (25000) since syncQueries() now uses day-by-day with 1000-row pages
+
+---
+
+## Owner actions after Deploy
+
+1. `php artisan migrate` (no new migrations in NB-SEO-09.5)
+2. Mark stale log manually if needed (or just wait — `markStaleSyncLogs()` runs on next sync)
+3. `php artisan gsc:sync-page-stats --months=16` — re-import page stats day-by-day (recovers from 25K cap)
+4. `php artisan gsc:sync-query-stats --months=16` — re-import query stats day-by-day (recovers from 25K cap)
+5. `php artisan gsc:remap-entities` — resolve entity mapping for null rows (no API calls, fast)
+6. Regenerate ZIP report via SEO Автопилот → Отчёты (new daily granularity, correct category names)
+7. Run «Предварительный анализ» to verify candidate count has improved
+
+**Recovery command pattern** (same as page+query):
+```
+php artisan gsc:sync-page-stats --months=16
+# If interrupted, re-run without --reset to resume from checkpoint
+php artisan gsc:sync-query-stats --months=16
+```
+
+## Статус браузерной проверки
+
+**BLOCKED** — нет доступа к запущенному браузеру и dev-серверу в данном окружении.
+
+---
+
 # CHECKPOINT: NB-SEO-09.4 — Memory-efficient resumable GSC page-query import
 
 **Date:** 2026-12-06

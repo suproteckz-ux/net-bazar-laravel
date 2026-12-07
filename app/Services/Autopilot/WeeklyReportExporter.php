@@ -370,55 +370,48 @@ PROMPT;
 
     private function exportGscPages(?int $gscId): void
     {
+        // Daily granularity: one row per (date, page).
+        // gsc_page_stats already stores one row per unique (gsc_setting_id, date, page) —
+        // no aggregation needed; simply stream all rows ordered by date.
         $rows = $gscId ? DB::table('gsc_page_stats')
             ->where('gsc_setting_id', $gscId)
-            ->groupBy('page', 'entity_type', 'entity_id')
-            ->selectRaw('page, entity_type, entity_id,
-                SUM(clicks) as clicks, SUM(impressions) as impressions,
-                ROUND(SUM(clicks)/NULLIF(SUM(impressions),0)*100,4) as ctr,
-                ROUND(SUM(impressions*position)/NULLIF(SUM(impressions),0),2) as position,
-                MIN(date) as date_min, MAX(date) as date_max')
+            ->select(['date', 'page', 'entity_type', 'entity_id', 'clicks', 'impressions', 'ctr', 'position'])
+            ->orderBy('date', 'desc')
             ->orderByDesc('impressions')
             ->lazy() : [];
 
         $this->writeLazyCsv('GSC_PAGES.csv',
-            ['URL', 'Тип', 'ID сущности', 'Клики', 'Показы', 'CTR%', 'Позиция', 'Дата от', 'Дата до'],
+            ['Дата', 'URL', 'Тип', 'ID сущности', 'Клики', 'Показы', 'CTR%', 'Позиция'],
             $rows, 'full_history');
     }
 
     private function exportGscQueries(?int $gscId): void
     {
+        // Daily granularity: one row per (date, query).
         $rows = $gscId ? DB::table('gsc_query_stats')
             ->where('gsc_setting_id', $gscId)
-            ->groupBy('query')
-            ->selectRaw('query,
-                SUM(clicks) as clicks, SUM(impressions) as impressions,
-                ROUND(SUM(clicks)/NULLIF(SUM(impressions),0)*100,4) as ctr,
-                ROUND(SUM(impressions*position)/NULLIF(SUM(impressions),0),2) as position,
-                MIN(date) as date_min, MAX(date) as date_max')
+            ->select(['date', 'query', 'clicks', 'impressions', 'ctr', 'position'])
+            ->orderBy('date', 'desc')
             ->orderByDesc('impressions')
             ->lazy() : [];
 
         $this->writeLazyCsv('GSC_QUERIES.csv',
-            ['Запрос', 'Клики', 'Показы', 'CTR%', 'Позиция', 'Дата от', 'Дата до'],
+            ['Дата', 'Запрос', 'Клики', 'Показы', 'CTR%', 'Позиция'],
             $rows, 'full_history');
     }
 
     private function exportGscQueryPage(?int $gscId): void
     {
+        // Daily granularity: one row per (date, page, query).
         $rows = $gscId ? DB::table('gsc_page_query_stats')
             ->where('gsc_setting_id', $gscId)
-            ->groupBy('page', 'query')
-            ->selectRaw('page, query,
-                SUM(clicks) as clicks, SUM(impressions) as impressions,
-                ROUND(SUM(clicks)/NULLIF(SUM(impressions),0)*100,4) as ctr,
-                ROUND(SUM(impressions*position)/NULLIF(SUM(impressions),0),2) as position,
-                MIN(date) as date_min, MAX(date) as date_max')
+            ->select(['date', 'page', 'query', 'clicks', 'impressions', 'ctr', 'position'])
+            ->orderBy('date', 'desc')
             ->orderByDesc('impressions')
             ->lazy() : [];
 
         $this->writeLazyCsv('GSC_QUERY_PAGE.csv',
-            ['URL страницы', 'Запрос', 'Клики', 'Показы', 'CTR%', 'Позиция', 'Дата от', 'Дата до'],
+            ['Дата', 'URL страницы', 'Запрос', 'Клики', 'Показы', 'CTR%', 'Позиция'],
             $rows, 'full_history');
     }
 
@@ -478,7 +471,6 @@ PROMPT;
 
         $rows = DB::table('product_seo_overrides as pso')
             ->join('products as p', 'p.sku', '=', 'pso.sku')
-            ->leftJoin('kaspi_categories as kc', 'kc.id', '=', 'p.source_category_id')
             ->select(
                 'pso.sku',
                 'p.name',
@@ -486,7 +478,11 @@ PROMPT;
                 'p.url_slug',
                 'p.available',
                 'p.present',
-                'kc.name as category_name',
+                // products.source_category_id references source_categories, not kaspi_categories.
+                // The correct link is via the product_kaspi_categories junction table.
+                DB::raw('(SELECT kc.name FROM product_kaspi_categories pkc
+                          JOIN kaspi_categories kc ON kc.id = pkc.category_id
+                          WHERE pkc.sku = p.sku LIMIT 1) as category_name'),
                 'pso.status',
                 'pso.seo_title',
                 'pso.meta_description',
@@ -561,7 +557,7 @@ PROMPT;
                 kco.seo_text,
                 kco.seo_ai_generated,
                 kco.updated_at,
-                (SELECT COUNT(*) FROM products WHERE source_category_id = kco.category_id AND present = 1) as product_count
+                (SELECT COUNT(*) FROM product_kaspi_categories WHERE category_id = kco.category_id) as product_count
             ')
             ->orderByDesc('kco.updated_at')
             ->lazy();
@@ -732,9 +728,9 @@ PROMPT;
         // Build column descriptions
         $columnMap = [
             'GSC_DAILY.csv'       => 'Дата;Клики;Показы;CTR;Позиция',
-            'GSC_PAGES.csv'       => 'URL;Тип;ID сущности;Клики;Показы;CTR%;Позиция;Дата от;Дата до',
-            'GSC_QUERIES.csv'     => 'Запрос;Клики;Показы;CTR%;Позиция;Дата от;Дата до',
-            'GSC_QUERY_PAGE.csv'  => 'URL страницы;Запрос;Клики;Показы;CTR%;Позиция;Дата от;Дата до',
+            'GSC_PAGES.csv'       => 'Дата;URL;Тип;ID сущности;Клики;Показы;CTR%;Позиция',
+            'GSC_QUERIES.csv'     => 'Дата;Запрос;Клики;Показы;CTR%;Позиция',
+            'GSC_QUERY_PAGE.csv'  => 'Дата;URL страницы;Запрос;Клики;Показы;CTR%;Позиция',
             'GSC_COUNTRIES.csv'   => 'Страна;Клики;Показы',
             'GSC_DEVICES.csv'     => 'Устройство;Клики;Показы',
             'GSC_LOGS.csv'        => 'Тип;Статус;От;До;Строк;Начало;Конец;Ошибка',

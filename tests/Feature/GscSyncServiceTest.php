@@ -462,21 +462,27 @@ PEM;
         $setting = $this->makeSetting();
         $this->stubAuth();
 
-        $startRowsSeen = [];
+        $startRowsSeen  = [];
+        // syncQueries() uses day-by-day with PQ_PAGE_SIZE=1000 per request.
+        // Only the first day's first page returns exactly 1000 rows to trigger pagination.
+        // A counter avoids 5 days × 1000 SQLite upserts.
+        $queryCallIndex = 0;
+        $pageSize       = 1000; // must match GscSyncService::PQ_PAGE_SIZE
 
         Http::fake([
-            'https://www.googleapis.com/webmasters/v3/sites/*' => function ($request) use (&$startRowsSeen) {
+            'https://www.googleapis.com/webmasters/v3/sites/*' => function ($request) use (&$startRowsSeen, &$queryCallIndex, $pageSize) {
                 $body = json_decode($request->body(), true);
                 $dims = $body['dimensions'] ?? [];
 
                 if ($dims === ['date', 'query']) {
                     $startRow = (int) ($body['startRow'] ?? 0);
                     $startRowsSeen[] = $startRow;
+                    $queryCallIndex++;
 
-                    if ($startRow === 0) {
-                        // Return exactly ROW_LIMIT (25000) rows to trigger a second-page request
+                    // Only the very first day's first page returns exactly pageSize rows
+                    if ($queryCallIndex === 1) {
                         $rows = [];
-                        for ($i = 0; $i < 25000; $i++) {
+                        for ($i = 0; $i < $pageSize; $i++) {
                             $rows[] = [
                                 'keys'        => ['2026-01-01', "q{$i}"],
                                 'clicks'      => 1,
@@ -488,7 +494,7 @@ PEM;
                         return Http::response(['rows' => $rows], 200);
                     }
 
-                    // Second page (startRow === 25000): empty → loop exits
+                    // Second page of first day (startRow=1000) + all other days: empty
                     return Http::response(['rows' => []], 200);
                 }
 
@@ -499,7 +505,8 @@ PEM;
         $log = app(GscSyncService::class)->runIncrementalSync($setting);
 
         $this->assertSame('completed', $log->status);
-        $this->assertContains(25000, $startRowsSeen, 'Must request second page at startRow=25000 after full first page');
+        $this->assertContains($pageSize, $startRowsSeen,
+            "Must request second page at startRow={$pageSize} after full first page");
     }
 
     // ─── Page+query memory-safe import (NB-SEO-09.4) ────────────────────────────
@@ -841,6 +848,311 @@ PEM;
             ->where('date', '2026-12-04')
             ->first();
         $this->assertSame(10, (int) $row->clicks, 'Row must reflect latest data after re-import');
+    }
+
+    // ─── NB-SEO-09.5: Day-by-day for pages and queries ──────────────────────
+
+    /**
+     * Core structural invariant: every page-stats API request must cover a single day.
+     * Root cause of the 25000-row cap: the old code sent one request spanning 16 months.
+     */
+    public function test_sync_pages_sends_single_day_requests(): void
+    {
+        $setting = $this->makeSetting();
+        $this->stubAuth();
+        Carbon::setTestNow('2026-12-07');
+
+        $pageDates = [];
+
+        Http::fake([
+            'https://www.googleapis.com/webmasters/v3/sites/*' => function ($req) use (&$pageDates) {
+                $body = json_decode($req->body(), true);
+                if (($body['dimensions'] ?? []) === ['date', 'page']) {
+                    $pageDates[] = [$body['startDate'] ?? '', $body['endDate'] ?? ''];
+                }
+                return Http::response(['rows' => []], 200);
+            },
+        ]);
+
+        $log = app(GscSyncService::class)->runIncrementalSync($setting);
+        Carbon::setTestNow();
+
+        $this->assertSame('completed', $log->status);
+        $this->assertNotEmpty($pageDates, 'Must have made at least one page-stats API call');
+
+        foreach ($pageDates as [$start, $end]) {
+            $this->assertSame($start, $end, "Each page-stats API call must span one day (start={$start}, end={$end})");
+        }
+    }
+
+    /**
+     * Core structural invariant: every query-stats API request must cover a single day.
+     */
+    public function test_sync_queries_sends_single_day_requests(): void
+    {
+        $setting = $this->makeSetting();
+        $this->stubAuth();
+        Carbon::setTestNow('2026-12-07');
+
+        $queryDates = [];
+
+        Http::fake([
+            'https://www.googleapis.com/webmasters/v3/sites/*' => function ($req) use (&$queryDates) {
+                $body = json_decode($req->body(), true);
+                if (($body['dimensions'] ?? []) === ['date', 'query']) {
+                    $queryDates[] = [$body['startDate'] ?? '', $body['endDate'] ?? ''];
+                }
+                return Http::response(['rows' => []], 200);
+            },
+        ]);
+
+        $log = app(GscSyncService::class)->runIncrementalSync($setting);
+        Carbon::setTestNow();
+
+        $this->assertSame('completed', $log->status);
+        $this->assertNotEmpty($queryDates, 'Must have made at least one query-stats API call');
+
+        foreach ($queryDates as [$start, $end]) {
+            $this->assertSame($start, $end, "Each query-stats API call must span one day (start={$start}, end={$end})");
+        }
+    }
+
+    /**
+     * A "running" sync log older than the LOCK_TTL must be marked "interrupted" at
+     * the start of the next sync, so it does not appear as an active process.
+     */
+    public function test_stale_running_sync_log_is_marked_interrupted(): void
+    {
+        $setting = $this->makeSetting();
+        $this->stubAuth();
+        $this->fakeSearchConsoleResponse([]);
+
+        // Insert a stale running log (started 3 hours ago)
+        $staleId = DB::table('gsc_sync_logs')->insertGetId([
+            'gsc_setting_id' => $setting->id,
+            'type'           => 'incremental',
+            'status'         => 'running',
+            'date_from'      => '2026-12-01',
+            'date_to'        => '2026-12-05',
+            'started_at'     => now()->subHours(3),
+            'created_at'     => now()->subHours(3),
+            'updated_at'     => now()->subHours(3),
+        ]);
+
+        app(GscSyncService::class)->runIncrementalSync($setting);
+
+        $stale = DB::table('gsc_sync_logs')->find($staleId);
+        $this->assertSame('interrupted', $stale->status,
+            'Stale running log must be marked interrupted at start of next sync');
+        $this->assertNotNull($stale->completed_at);
+        $this->assertNotEmpty($stale->error_message);
+    }
+
+    /**
+     * Standalone page-stats recovery must save a checkpoint after each day and
+     * clear it on successful completion (same contract as page+query).
+     */
+    public function test_page_stats_recovery_uses_checkpoint(): void
+    {
+        $setting = $this->makeSetting();
+        $this->stubAuth();
+        Carbon::setTestNow('2026-11-10');
+
+        $ckptKey = "gsc_ps_ckpt_{$setting->id}";
+        Cache::forget($ckptKey);
+
+        Http::fake([
+            'https://www.googleapis.com/webmasters/v3/sites/*' => Http::response(['rows' => []], 200),
+        ]);
+
+        $log = app(GscSyncService::class)->runPageStatsSync($setting, months: 1, resume: false);
+        Carbon::setTestNow();
+
+        $this->assertSame('completed', $log->status);
+        $this->assertNull(Cache::get($ckptKey), 'Page-stats checkpoint must be cleared after successful completion');
+    }
+
+    /**
+     * Standalone query-stats recovery must save a checkpoint after each day and
+     * clear it on successful completion.
+     */
+    public function test_query_stats_recovery_uses_checkpoint(): void
+    {
+        $setting = $this->makeSetting();
+        $this->stubAuth();
+        Carbon::setTestNow('2026-11-10');
+
+        $ckptKey = "gsc_qs_ckpt_{$setting->id}";
+        Cache::forget($ckptKey);
+
+        Http::fake([
+            'https://www.googleapis.com/webmasters/v3/sites/*' => Http::response(['rows' => []], 200),
+        ]);
+
+        $log = app(GscSyncService::class)->runQueryStatsSync($setting, months: 1, resume: false);
+        Carbon::setTestNow();
+
+        $this->assertSame('completed', $log->status);
+        $this->assertNull(Cache::get($ckptKey), 'Query-stats checkpoint must be cleared after successful completion');
+    }
+
+    /**
+     * remapEntities() must update entity_type/entity_id for null rows that the
+     * URL resolver can now resolve, and leave already-resolved rows untouched.
+     */
+    public function test_remap_entities_resolves_null_rows(): void
+    {
+        $setting = $this->makeSetting();
+
+        // Seed a product with a url_slug so the resolver can map it
+        DB::table('source_categories')->insertOrIgnore([
+            'id' => 'remap-cat', 'name' => 'Remap Test', 'path' => 'Remap Test', 'present' => 1,
+        ]);
+        DB::table('products')->insertOrIgnore([
+            'sku'                  => 'REMAP-001',
+            'source_offer_id'      => 'OFFER-REMAP',
+            'name'                 => 'Remap Product',
+            'brand'                => 'B',
+            'price_kzt'            => '100.00',
+            'quantity'             => 1,
+            'available'            => 1,
+            'source_category_id'   => 'remap-cat',
+            'source_category_path' => 'Remap Test',
+            'source_description'   => '',
+            'source_photos_json'   => '[]',
+            'present'              => 1,
+            'url_slug'             => 'remap-product-slug',
+        ]);
+
+        // Insert two gsc_page_stats rows with entity_type=null
+        DB::table('gsc_page_stats')->insert([
+            [
+                'gsc_setting_id' => $setting->id,
+                'date'           => '2026-11-01',
+                'page'           => 'https://www.netbazar.kz/product/remap-product-slug',
+                'clicks'         => 5,
+                'impressions'    => 50,
+                'ctr'            => 0.1,
+                'position'       => 4.0,
+                'entity_type'    => null,
+                'entity_id'      => null,
+                'created_at'     => now(),
+                'updated_at'     => now(),
+            ],
+            [
+                'gsc_setting_id' => $setting->id,
+                'date'           => '2026-11-01',
+                'page'           => 'https://www.netbazar.kz/some/unknown/path',
+                'clicks'         => 1,
+                'impressions'    => 10,
+                'ctr'            => 0.1,
+                'position'       => 8.0,
+                'entity_type'    => null,
+                'entity_id'      => null,
+                'created_at'     => now(),
+                'updated_at'     => now(),
+            ],
+        ]);
+
+        $updated = app(GscSyncService::class)->remapEntities($setting);
+
+        // The first row (product slug) should now be resolved
+        $this->assertSame(1, $updated, 'Only resolvable rows should be updated');
+
+        $resolved = DB::table('gsc_page_stats')
+            ->where('gsc_setting_id', $setting->id)
+            ->where('page', 'https://www.netbazar.kz/product/remap-product-slug')
+            ->first();
+
+        $this->assertSame('product', $resolved->entity_type);
+        $this->assertSame('REMAP-001', $resolved->entity_id);
+    }
+
+    /**
+     * SeoOpportunityAnalyzer::analyze() must use MAX(date) from gsc_daily_stats as dateTo
+     * rather than today-2, so the full analysis window falls inside actual available data.
+     */
+    public function test_opportunity_analyzer_uses_last_available_gsc_date(): void
+    {
+        $setting = $this->makeSetting();
+
+        // Seed gsc_daily_stats with last available date = 2026-11-15
+        DB::table('gsc_daily_stats')->insert([
+            'gsc_setting_id' => $setting->id,
+            'date'           => '2026-11-15',
+            'clicks'         => 100,
+            'impressions'    => 1000,
+            'ctr'            => 0.1,
+            'position'       => 5.0,
+            'created_at'     => now(),
+            'updated_at'     => now(),
+        ]);
+
+        // Seed a product page in gsc_page_stats within the expected window
+        // (28 days before 2026-11-15 = 2026-10-19)
+        DB::table('gsc_page_stats')->insert([
+            'gsc_setting_id' => $setting->id,
+            'date'           => '2026-10-20',
+            'page'           => 'https://www.netbazar.kz/product/some-product',
+            'clicks'         => 10,
+            'impressions'    => 500,
+            'ctr'            => 0.02,
+            'position'       => 7.5,
+            'entity_type'    => 'product',
+            'entity_id'      => 'SOME-SKU',
+            'created_at'     => now(),
+            'updated_at'     => now(),
+        ]);
+
+        $autopilotSetting = \App\Models\AutopilotSetting::create([
+            'is_enabled'                 => false,
+            'max_pages_per_day'          => 5,
+            'analysis_period_days'       => 28,
+            'min_impressions_low_ctr'    => 100,
+            'min_impressions_position'   => 50,
+            'position_growth_min'        => 4,
+            'position_growth_max'        => 20,
+            'protect_successful_pages'   => true,
+            'optimize_products'          => true,
+            'optimize_categories'        => false,
+            'min_days_between_changes'   => 14,
+            'decline_check_weeks'        => 3,
+            'run_time'                   => '03:00',
+        ]);
+
+        $run = \App\Models\AutopilotRun::create([
+            'type'       => 'analysis',
+            'status'     => 'running',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $analyzer = new \App\Services\Autopilot\SeoOpportunityAnalyzer($autopilotSetting);
+        $opps     = $analyzer->analyze($setting, $run);
+
+        // The page (date 2026-10-20) is within the 28-day window ending 2026-11-15.
+        // If the old today-2 logic were used (today = real date ~2026-12-07),
+        // dateTo would be ~2026-12-05 and dateFrom would be ~2026-11-07.
+        // The page date 2026-10-20 would then be OUTSIDE the window → 0 candidates.
+        // With the fix, dateTo = 2026-11-15, dateFrom = 2026-10-19 → page IS in window.
+        $this->assertGreaterThanOrEqual(1, $opps->count(),
+            'Analyzer must find candidates when using last available GSC date as dateTo');
+    }
+
+    /**
+     * The gsc:sync-incremental command must be registered in the scheduler.
+     */
+    public function test_incremental_sync_is_scheduled(): void
+    {
+        $events = app(\Illuminate\Console\Scheduling\Schedule::class)->events();
+        $found = false;
+        foreach ($events as $event) {
+            if (str_contains($event->command ?? '', 'gsc:sync-incremental')) {
+                $found = true;
+                break;
+            }
+        }
+        $this->assertTrue($found, 'gsc:sync-incremental must be registered in the scheduler');
     }
 
     // ─── Widget event listeners (NB-SEO-08.1.2) ─────────────────────────────

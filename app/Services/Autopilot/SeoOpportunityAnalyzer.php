@@ -29,7 +29,13 @@ class SeoOpportunityAnalyzer
      */
     public function analyze(GscSetting $gsc, AutopilotRun $run): Collection
     {
-        $dateTo   = Carbon::today()->subDays(2); // GSC lags 2 days
+        // Use the last date present in gsc_daily_stats rather than today-2.
+        // GSC data can lag more than 2 days; using MAX(date) ensures the full
+        // analysis_period_days window falls inside actual data.
+        $lastGscDate = DB::table('gsc_daily_stats')
+            ->where('gsc_setting_id', $gsc->id)
+            ->max('date');
+        $dateTo   = $lastGscDate ? Carbon::parse($lastGscDate) : Carbon::today()->subDays(2);
         $dateFrom = $dateTo->copy()->subDays($this->setting->analysis_period_days - 1);
 
         $pageStats = $this->loadPageStats($gsc->id, $dateFrom, $dateTo);

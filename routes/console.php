@@ -46,6 +46,13 @@ Schedule::call(function () {
     } catch (\Throwable) {}
 })->everyMinute()->name('autopilot-weekly-report-trigger')->withoutOverlapping(2);
 
+// GSC incremental sync — runs daily at 02:00 to keep page/query/daily stats up to date.
+// withoutOverlapping(60) prevents concurrent runs; runInBackground() avoids blocking schedule:run.
+Schedule::command('gsc:sync-incremental')
+    ->dailyAt('02:00')
+    ->withoutOverlapping(60)
+    ->runInBackground();
+
 Schedule::command('queue:work', [
     'database',
     '--stop-when-empty',
