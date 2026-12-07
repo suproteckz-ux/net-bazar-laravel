@@ -541,6 +541,9 @@ PROMPT;
 
     private function exportSeoCategories(): void
     {
+        // Precompute recursive product counts (all descendants, DISTINCT SKU) for all categories
+        $recursiveCounts = $this->buildRecursiveProductCounts();
+
         $rows = DB::table('kaspi_category_overrides as kco')
             ->join('kaspi_categories as kc', 'kc.id', '=', 'kco.category_id')
             ->leftJoin('kaspi_categories as kp', 'kp.id', '=', 'kc.parent_id')
@@ -557,7 +560,7 @@ PROMPT;
                 kco.seo_text,
                 kco.seo_ai_generated,
                 kco.updated_at,
-                (SELECT COUNT(*) FROM product_kaspi_categories WHERE category_id = kco.category_id) as product_count
+                (SELECT COUNT(*) FROM product_kaspi_categories WHERE category_id = kco.category_id) as product_count_direct
             ')
             ->orderByDesc('kco.updated_at')
             ->lazy();
@@ -566,7 +569,7 @@ PROMPT;
             'ID', 'Название', 'URL slug', 'Публичный URL',
             'ID родителя', 'Название родителя',
             'Статус SEO', 'SEO Title', 'Meta Description', 'H1', 'SEO текст',
-            'AI-генерация', 'Товаров', 'Обновлено',
+            'AI-генерация', 'Товаров (прямых)', 'Товаров (всего с дочерними)', 'Обновлено',
         ];
 
         $path = $this->tmpDir . '/SEO_CATEGORIES.csv';
@@ -576,7 +579,9 @@ PROMPT;
         $count = 0;
 
         foreach ($rows as $row) {
-            $url = $row->url_slug ? '/catalog/' . $row->url_slug : '';
+            $url            = $row->url_slug ? '/catalog/' . $row->url_slug : '';
+            $directCount    = (int) ($row->product_count_direct ?? 0);
+            $recursiveCount = $recursiveCounts[$row->category_id] ?? $directCount;
             $arr = [
                 $row->category_id,
                 $row->name,
@@ -590,7 +595,8 @@ PROMPT;
                 $row->h1 ?? '',
                 mb_substr($row->seo_text ?? '', 0, 500),
                 $row->seo_ai_generated ? 'да' : 'нет',
-                (int) ($row->product_count ?? 0),
+                $directCount,
+                $recursiveCount,
                 $row->updated_at ?? '',
             ];
             $arr = array_map(fn ($v) => (strlen((string)$v) > 0 && in_array(((string)$v)[0], ['=','+','-','@'], true)) ? "'" . $v : $v, $arr);
@@ -601,6 +607,43 @@ PROMPT;
         fclose($fh);
         $this->rowCounts['SEO_CATEGORIES.csv'] = $count;
         $this->dataRanges['SEO_CATEGORIES.csv'] = ['scope' => 'full_history', 'min_date' => null, 'max_date' => null];
+    }
+
+    /**
+     * Build a map of category_id → recursive product count (all descendants, DISTINCT SKU).
+     * Uses a WITH RECURSIVE CTE for correctness on deep trees.
+     * Falls back to empty array if DB doesn't support CTEs.
+     *
+     * @return array<int|string, int>
+     */
+    private function buildRecursiveProductCounts(): array
+    {
+        try {
+            // Build subtree membership first, then count DISTINCT SKUs per root
+            $rows = DB::select("
+                WITH RECURSIVE subtree AS (
+                    SELECT id AS root_id, id AS node_id
+                    FROM kaspi_categories
+                    UNION ALL
+                    SELECT s.root_id, kc.id
+                    FROM kaspi_categories kc
+                    INNER JOIN subtree s ON s.node_id = kc.parent_id
+                )
+                SELECT s.root_id AS category_id, COUNT(DISTINCT pkc.sku) AS total_products
+                FROM subtree s
+                INNER JOIN product_kaspi_categories pkc ON pkc.category_id = s.node_id
+                GROUP BY s.root_id
+            ");
+
+            $map = [];
+            foreach ($rows as $r) {
+                $map[$r->category_id] = (int) $r->total_products;
+            }
+            return $map;
+        } catch (\Throwable $e) {
+            Log::warning('WeeklyReportExporter: recursive category count failed', ['e' => $e->getMessage()]);
+            return [];
+        }
     }
 
     private function exportSeoRevisions(): void
@@ -747,7 +790,7 @@ PROMPT;
             'GSC_DEVICES.csv'     => 'Устройство;Клики;Показы',
             'GSC_LOGS.csv'        => 'Тип;Статус;От;До;Строк;Начало;Конец;Ошибка',
             'SEO_PRODUCTS.csv'    => 'SKU;Название;Бренд;URL slug;Публичный URL;В наличии;Присутствует;Категория;Статус;SEO Title;Meta Description;H1;AI-генерация;Блокирующие предупреждения;Запрет автооптимизации;Обновлено',
-            'SEO_CATEGORIES.csv'  => 'ID;Название;URL slug;Публичный URL;ID родителя;Название родителя;Статус SEO;SEO Title;Meta Description;H1;SEO текст;AI-генерация;Товаров;Обновлено',
+            'SEO_CATEGORIES.csv'  => 'ID;Название;URL slug;Публичный URL;ID родителя;Название родителя;Статус SEO;SEO Title;Meta Description;H1;SEO текст;AI-генерация;Товаров (прямых);Товаров (всего с дочерними);Обновлено',
             'SEO_REVISIONS.csv'   => 'Тип;ID;Поле;Старое значение;Новое значение;Изменил;Источник;AI модель;Статус;Дата',
             'SEO_PAGES.csv'       => 'Страница;SEO Title;Meta Description;H1;Обновлено',
             'SEO_BATCHES.csv'     => 'ID;Описание;Тип;Статус;Всего;Успех;Ошибок;Стоимость;Дата',

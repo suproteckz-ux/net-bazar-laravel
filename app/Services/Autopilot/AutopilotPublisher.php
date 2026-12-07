@@ -15,8 +15,10 @@ class AutopilotPublisher
     /**
      * Create an AutopilotOptimization record from AI output.
      * Does NOT publish yet — call publish() separately.
+     *
+     * @param array $mergedScenarios  All scenarios that contributed to this optimization (from deduplication).
      */
-    public function createOptimization(AutopilotOpportunity $opp, array $aiResult): AutopilotOptimization
+    public function createOptimization(AutopilotOpportunity $opp, array $aiResult, array $mergedScenarios = []): AutopilotOptimization
     {
         $response    = $aiResult['response'];
         $previousSeo = $this->snapshotCurrentSeo($opp->entity_type, $opp->entity_id);
@@ -26,6 +28,7 @@ class AutopilotPublisher
             'entity_type'         => $opp->entity_type,
             'entity_id'           => $opp->entity_id,
             'scenario'            => $opp->scenario,
+            'merged_scenarios'    => !empty($mergedScenarios) ? $mergedScenarios : null,
             'ai_model'            => $aiResult['ai_model'],
             'ai_model_role'       => $aiResult['ai_model_role'],
             'ai_prompt_version'   => $aiResult['ai_prompt_version'],

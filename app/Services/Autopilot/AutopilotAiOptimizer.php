@@ -60,18 +60,19 @@ class AutopilotAiOptimizer
 
     /**
      * Generate autopilot SEO for the given opportunity.
-     * Returns the AI response array + provenance metadata.
+     * When called from deduplication flow, pass merged scenarios/queries from sibling opportunities.
      */
-    public function optimize(AutopilotOpportunity $opp): array
+    public function optimize(AutopilotOpportunity $opp, array $mergedScenarios = [], array $mergedQueries = []): array
     {
         $model = $this->resolveModelForOpportunity($opp);
 
-        $entityData  = $this->loadEntityData($opp->entity_type, $opp->entity_id);
-        $currentSeo  = $this->loadCurrentSeo($opp->entity_type, $opp->entity_id);
-        $gscQueries  = $opp->top_queries ?? [];
+        $entityData = $this->loadEntityData($opp->entity_type, $opp->entity_id);
+        $currentSeo = $this->loadCurrentSeo($opp->entity_type, $opp->entity_id);
+        // Prefer merged queries (union of sibling opportunities) when available
+        $gscQueries = !empty($mergedQueries) ? $mergedQueries : ($opp->top_queries ?? []);
 
         $systemMsg = $this->setting->system_prompt_autopilot ?? $this->defaultSystemPrompt();
-        $userMsg   = $this->buildUserPrompt($opp, $entityData, $currentSeo, $gscQueries);
+        $userMsg   = $this->buildUserPrompt($opp, $entityData, $currentSeo, $gscQueries, $mergedScenarios);
 
         $this->checkBudget($model, $systemMsg, $userMsg);
 
@@ -319,7 +320,7 @@ class AutopilotAiOptimizer
         }
     }
 
-    private function buildUserPrompt(AutopilotOpportunity $opp, array $entity, array $currentSeo, array $queries): string
+    private function buildUserPrompt(AutopilotOpportunity $opp, array $entity, array $currentSeo, array $queries, array $mergedScenarios = []): string
     {
         $lines = [];
 
@@ -359,8 +360,16 @@ class AutopilotAiOptimizer
         }
 
         $lines[] = '';
-        $lines[] = 'СЦЕНАРИЙ: ' . $this->scenarioLabel($opp->scenario);
-        $lines[] = 'ПРИЧИНА ВЫБОРА: ' . $opp->priority_reason;
+        // Show all merged scenarios when there are multiple; otherwise show primary only
+        if (count($mergedScenarios) > 1) {
+            $lines[] = 'СЦЕНАРИИ АНАЛИЗА (' . count($mergedScenarios) . '):';
+            foreach ($mergedScenarios as $s) {
+                $lines[] = '  - ' . $this->scenarioLabel($s['scenario']) . ': ' . ($s['priority_reason'] ?? '');
+            }
+        } else {
+            $lines[] = 'СЦЕНАРИЙ: ' . $this->scenarioLabel($opp->scenario);
+            $lines[] = 'ПРИЧИНА ВЫБОРА: ' . $opp->priority_reason;
+        }
 
         return implode("\n", $lines);
     }

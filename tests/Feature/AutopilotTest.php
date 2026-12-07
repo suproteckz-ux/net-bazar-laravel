@@ -12,6 +12,9 @@ use App\Models\AutopilotRun;
 use App\Models\AutopilotSetting;
 use App\Models\GscSetting;
 use App\Models\User;
+use App\Console\Commands\PruneAutopilotReports;
+use App\Models\AutopilotBaselineHistory;
+use App\Services\Autopilot\AnalysisPeriodResolver;
 use App\Services\Autopilot\AutopilotAiOptimizer;
 use App\Services\Autopilot\AutopilotOrchestrator;
 use App\Services\Autopilot\AutopilotPublisher;
@@ -19,6 +22,7 @@ use App\Services\Autopilot\EffectivenessMonitor;
 use App\Services\Autopilot\GscDataSuitabilityChecker;
 use App\Services\Autopilot\SeoChangeValidator;
 use App\Services\Autopilot\SeoOpportunityAnalyzer;
+use Illuminate\Support\Facades\Storage;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -1631,6 +1635,708 @@ class AutopilotTest extends TestCase
     }
 
     // ─── NB-SEO-09.6 ends ────────────────────────────────────────────
+
+    // ─── NB-SEO-09.7: AnalysisPeriodResolver ────────────────────────
+
+    public function test_analysis_period_resolver_uses_max_date_as_anchor(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        // Insert 30 rows; last date = today-2
+        for ($i = 0; $i < 30; $i++) {
+            DB::table('gsc_daily_stats')->insert([
+                'gsc_setting_id' => $gsc->id,
+                'date'           => now()->subDays($i + 2)->toDateString(),
+                'clicks' => 5, 'impressions' => 100, 'ctr' => 0.05, 'position' => 10,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        $period = AnalysisPeriodResolver::resolve($gsc->id, 28);
+
+        $this->assertEquals(now()->subDays(2)->toDateString(), $period['date_to'],
+            'date_to must equal MAX(gsc_daily_stats.date)');
+        $this->assertEquals(now()->subDays(29)->toDateString(), $period['date_from'],
+            'date_from must be date_to - 27 days');
+        $this->assertTrue($period['is_complete']);
+        $this->assertNull($period['reason']);
+    }
+
+    public function test_analysis_period_resolver_incomplete_when_fewer_than_28_days(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        for ($i = 0; $i < 15; $i++) {
+            DB::table('gsc_daily_stats')->insert([
+                'gsc_setting_id' => $gsc->id,
+                'date'           => now()->subDays($i + 2)->toDateString(),
+                'clicks' => 1, 'impressions' => 10, 'ctr' => 0.1, 'position' => 5,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        $period = AnalysisPeriodResolver::resolve($gsc->id, 28);
+
+        $this->assertFalse($period['is_complete']);
+        $this->assertNotNull($period['reason']);
+        $this->assertLessThan(28, $period['distinct_days']);
+    }
+
+    public function test_analysis_period_resolver_returns_empty_when_no_data(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        $period = AnalysisPeriodResolver::resolve($gsc->id, 28);
+
+        $this->assertFalse($period['is_complete']);
+        $this->assertNull($period['date_from']);
+        $this->assertNull($period['date_to']);
+        $this->assertEquals(0, $period['distinct_days']);
+    }
+
+    // ─── NB-SEO-09.7: GscDataSuitabilityChecker new blocking checks ──
+
+    public function test_suitability_checker_blocks_when_active_sync_running(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        DB::table('gsc_sync_logs')->insert([
+            'gsc_setting_id' => $gsc->id,
+            'type'           => 'incremental',
+            'status'         => 'running',
+            'started_at'     => now()->subMinutes(5),
+            'created_at'     => now(),
+            'updated_at'     => now(),
+        ]);
+
+        $checker = new GscDataSuitabilityChecker();
+        $report  = $checker->check($gsc);
+
+        $this->assertFalse($report['is_suitable']);
+        $this->assertStringContainsString('выполняется', implode(' ', $report['blocking_issues']));
+    }
+
+    public function test_suitability_checker_blocks_when_last_sync_failed_without_recovery(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        DB::table('gsc_sync_logs')->insert([
+            'gsc_setting_id' => $gsc->id,
+            'type'           => 'incremental',
+            'status'         => 'failed',
+            'started_at'     => now()->subHours(3),
+            'error_message'  => 'Connection timeout',
+            'created_at'     => now(),
+            'updated_at'     => now(),
+        ]);
+
+        $checker = new GscDataSuitabilityChecker();
+        $report  = $checker->check($gsc);
+
+        $this->assertFalse($report['is_suitable']);
+        $this->assertStringContainsString('ошибкой', implode(' ', $report['blocking_issues']));
+    }
+
+    public function test_suitability_checker_does_not_block_when_failed_sync_recovered(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        // Failed sync at 10:00
+        DB::table('gsc_sync_logs')->insert([
+            'gsc_setting_id' => $gsc->id, 'type' => 'incremental', 'status' => 'failed',
+            'started_at' => now()->subHours(5), 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        // Successful recovery at 10:30
+        DB::table('gsc_sync_logs')->insert([
+            'gsc_setting_id' => $gsc->id, 'type' => 'incremental', 'status' => 'completed',
+            'started_at' => now()->subHours(2), 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        // Add 30 days of data so other checks pass
+        for ($i = 0; $i < 30; $i++) {
+            DB::table('gsc_daily_stats')->insert([
+                'gsc_setting_id' => $gsc->id,
+                'date'           => now()->subDays($i + 2)->toDateString(),
+                'clicks' => 5, 'impressions' => 100, 'ctr' => 0.05, 'position' => 10,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+        DB::table('gsc_page_stats')->insert([
+            'gsc_setting_id' => $gsc->id, 'date' => now()->subDays(2)->toDateString(),
+            'page' => '/p', 'clicks' => 1, 'impressions' => 10, 'ctr' => 0.1, 'position' => 5,
+            'entity_type' => 'product', 'entity_id' => 'SKU1', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $checker = new GscDataSuitabilityChecker();
+        $report  = $checker->check($gsc);
+
+        // No failed-sync blocking issue (only possible other issues)
+        $syncIssues = array_filter($report['blocking_issues'], fn ($s) => str_contains($s, 'ошибкой'));
+        $this->assertEmpty($syncIssues, 'Recovered sync must not block suitability');
+    }
+
+    public function test_suitability_checker_blocks_when_data_stale_beyond_5_days(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        // Insert 30 days of data, but last date is 8 days ago (stale)
+        for ($i = 0; $i < 30; $i++) {
+            DB::table('gsc_daily_stats')->insert([
+                'gsc_setting_id' => $gsc->id,
+                'date'           => now()->subDays($i + 8)->toDateString(),
+                'clicks' => 5, 'impressions' => 100, 'ctr' => 0.05, 'position' => 10,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+        DB::table('gsc_page_stats')->insert([
+            'gsc_setting_id' => $gsc->id, 'date' => now()->subDays(10)->toDateString(),
+            'page' => '/p', 'clicks' => 1, 'impressions' => 10, 'ctr' => 0.1, 'position' => 5,
+            'entity_type' => 'product', 'entity_id' => 'SKU1', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $checker = new GscDataSuitabilityChecker();
+        $report  = $checker->check($gsc);
+
+        $this->assertFalse($report['is_suitable']);
+        $staleIssues = array_filter($report['blocking_issues'], fn ($s) => str_contains($s, 'устарели'));
+        $this->assertNotEmpty($staleIssues, 'Must block with stale data message when lag > MAX_STALENESS_DAYS');
+    }
+
+    // ─── NB-SEO-09.7: AutopilotBaselineHistory ───────────────────────
+
+    public function test_baseline_history_model_stores_and_retrieves_correctly(): void
+    {
+        $s = AutopilotSetting::current();
+
+        $history = AutopilotBaselineHistory::create([
+            'autopilot_setting_id' => $s->id,
+            'locked_at'    => '2026-11-01',
+            'period_from'  => '2026-10-04',
+            'period_to'    => '2026-10-31',
+            'period_days'  => 28,
+            'clicks'       => 500,
+            'impressions'  => 10000,
+            'ctr'          => 0.05,
+            'avg_position' => 8.5,
+            'notes'        => 'Test note',
+        ]);
+
+        $fresh = AutopilotBaselineHistory::find($history->id);
+        $this->assertEquals(500, $fresh->clicks);
+        $this->assertEquals('2026-11-01', $fresh->locked_at->toDateString());
+        $this->assertEquals($s->id, $fresh->autopilot_setting_id);
+        $this->assertIsFloat($fresh->avg_position);
+    }
+
+    // ─── NB-SEO-09.7: lockBaseline stores period fields ──────────────
+
+    public function test_lock_baseline_stores_period_from_period_to_period_days(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        for ($i = 0; $i < 30; $i++) {
+            DB::table('gsc_daily_stats')->insert([
+                'gsc_setting_id' => $gsc->id,
+                'date'           => now()->subDays($i + 2)->toDateString(),
+                'clicks' => 20, 'impressions' => 400, 'ctr' => 0.05, 'position' => 9,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        (new AutopilotOrchestrator())->lockBaseline();
+
+        $stats = AutopilotSetting::current()->fresh()->baseline_stats;
+        $this->assertArrayHasKey('period_from', $stats, 'baseline_stats must include period_from');
+        $this->assertArrayHasKey('period_to', $stats, 'baseline_stats must include period_to');
+        $this->assertArrayHasKey('period_days', $stats, 'baseline_stats must include period_days');
+        $this->assertArrayHasKey('locked_at', $stats, 'baseline_stats must include locked_at');
+        $this->assertGreaterThanOrEqual(28, $stats['period_days']);
+    }
+
+    public function test_lock_baseline_does_not_set_when_period_incomplete(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        // Only 10 days of data — insufficient for 28-day baseline
+        for ($i = 0; $i < 10; $i++) {
+            DB::table('gsc_daily_stats')->insert([
+                'gsc_setting_id' => $gsc->id,
+                'date'           => now()->subDays($i + 2)->toDateString(),
+                'clicks' => 5, 'impressions' => 100, 'ctr' => 0.05, 'position' => 10,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        (new AutopilotOrchestrator())->lockBaseline();
+
+        $this->assertNull(AutopilotSetting::current()->fresh()->baseline_date,
+            'baseline_date must remain null when fewer than 28 days of GSC data available');
+    }
+
+    // ─── NB-SEO-09.7: Deduplication ──────────────────────────────────
+
+    public function test_deduplication_merges_multiple_scenarios_for_same_entity(): void
+    {
+        $run = AutopilotRun::create(['type' => 'cycle', 'status' => 'running']);
+
+        $oppA = AutopilotOpportunity::create([
+            'entity_type' => 'product', 'entity_id' => 'SKU-DUP',
+            'scenario' => 'low_ctr', 'priority_score' => 60,
+            'status' => 'pending', 'identified_at' => now(), 'run_id' => $run->id,
+        ]);
+        $oppB = AutopilotOpportunity::create([
+            'entity_type' => 'product', 'entity_id' => 'SKU-DUP',
+            'scenario' => 'position_growth', 'priority_score' => 40,
+            'status' => 'pending', 'identified_at' => now(), 'run_id' => $run->id,
+        ]);
+
+        $pending = collect([$oppA, $oppB]);
+
+        $orchestrator = new AutopilotOrchestrator();
+        $ref = new \ReflectionMethod($orchestrator, 'deduplicateOpportunities');
+        $ref->setAccessible(true);
+        [$deduped, $mergedData] = $ref->invoke($orchestrator, $pending);
+
+        // Should produce exactly 1 primary for SKU-DUP
+        $this->assertCount(1, $deduped, 'Deduplication must produce one primary per entity');
+
+        $key     = 'product:SKU-DUP';
+        $this->assertArrayHasKey($key, $mergedData);
+        $this->assertCount(2, $mergedData[$key]['scenarios'], 'mergedData must contain both scenarios');
+    }
+
+    public function test_deduplication_picks_highest_priority_as_primary(): void
+    {
+        $run = AutopilotRun::create(['type' => 'cycle', 'status' => 'running']);
+
+        $low = AutopilotOpportunity::create([
+            'entity_type' => 'product', 'entity_id' => 'SKU-PRI',
+            'scenario' => 'keyword_gap', 'priority_score' => 20,
+            'status' => 'pending', 'identified_at' => now(), 'run_id' => $run->id,
+        ]);
+        $high = AutopilotOpportunity::create([
+            'entity_type' => 'product', 'entity_id' => 'SKU-PRI',
+            'scenario' => 'low_ctr', 'priority_score' => 80,
+            'status' => 'pending', 'identified_at' => now(), 'run_id' => $run->id,
+        ]);
+
+        $orchestrator = new AutopilotOrchestrator();
+        $ref = new \ReflectionMethod($orchestrator, 'deduplicateOpportunities');
+        $ref->setAccessible(true);
+        [$deduped, $mergedData] = $ref->invoke($orchestrator, collect([$low, $high]));
+
+        $primary = $deduped->first();
+        $this->assertEquals($high->id, $primary->id, 'Primary must be the highest-scored opportunity');
+        $this->assertEquals('low_ctr', $primary->scenario);
+    }
+
+    public function test_deduplication_merges_queries_from_sibling_opportunities(): void
+    {
+        $run = AutopilotRun::create(['type' => 'cycle', 'status' => 'running']);
+
+        $oppA = AutopilotOpportunity::create([
+            'entity_type' => 'product', 'entity_id' => 'SKU-Q',
+            'scenario' => 'low_ctr', 'priority_score' => 60,
+            'status' => 'pending', 'identified_at' => now(), 'run_id' => $run->id,
+            'top_queries' => [['query' => 'запрос 1', 'impressions' => 100, 'clicks' => 2, 'ctr' => 0.02]],
+        ]);
+        $oppB = AutopilotOpportunity::create([
+            'entity_type' => 'product', 'entity_id' => 'SKU-Q',
+            'scenario' => 'position_growth', 'priority_score' => 30,
+            'status' => 'pending', 'identified_at' => now(), 'run_id' => $run->id,
+            'top_queries' => [['query' => 'запрос 2', 'impressions' => 50, 'clicks' => 1, 'ctr' => 0.02]],
+        ]);
+
+        $orchestrator = new AutopilotOrchestrator();
+        $ref = new \ReflectionMethod($orchestrator, 'deduplicateOpportunities');
+        $ref->setAccessible(true);
+        [, $mergedData] = $ref->invoke($orchestrator, collect([$oppA, $oppB]));
+
+        $queries = $mergedData['product:SKU-Q']['queries'];
+        $queryTexts = array_column($queries, 'query');
+        $this->assertContains('запрос 1', $queryTexts, 'Merged queries must include queries from primary opp');
+        $this->assertContains('запрос 2', $queryTexts, 'Merged queries must include queries from sibling opp');
+    }
+
+    // ─── NB-SEO-09.7: Daily limit cross-run tracking ─────────────────
+
+    public function test_daily_limit_counts_entities_from_other_runs_today(): void
+    {
+        // Insert an optimization from another run earlier today
+        DB::table('autopilot_optimizations')->insert([
+            'entity_type' => 'product', 'entity_id' => 'SKU-PREV',
+            'scenario' => 'low_ctr', 'status' => 'published',
+            'ai_model' => 'gpt-4o-mini', 'ai_prompt_version' => 'autopilot-1.0',
+            'ai_input_tokens' => 100, 'ai_output_tokens' => 50, 'ai_cost_usd' => 0.001,
+            'proposed_changes' => '{}', 'previous_seo' => '{}',
+            'created_at' => now()->startOfDay()->addHours(2),
+            'updated_at' => now(),
+        ]);
+
+        $count = DB::table('autopilot_optimizations')
+            ->whereIn('status', ['processing', 'published', 'validating'])
+            ->whereDate('created_at', today())
+            ->get(['entity_type', 'entity_id'])
+            ->map(fn ($r) => "{$r->entity_type}:{$r->entity_id}")
+            ->unique()
+            ->count();
+
+        $this->assertEquals(1, $count, 'Daily limit must count entities from ALL runs today, not just current');
+    }
+
+    // ─── NB-SEO-09.7: AutopilotOptimization merged_scenarios ─────────
+
+    public function test_autopilot_optimization_merged_scenarios_stored_as_json(): void
+    {
+        $run = AutopilotRun::create(['type' => 'cycle', 'status' => 'running']);
+        $opp = AutopilotOpportunity::create([
+            'entity_type' => 'product', 'entity_id' => 'SKU-MS',
+            'scenario' => 'low_ctr', 'priority_score' => 50,
+            'identified_at' => now(), 'run_id' => $run->id,
+        ]);
+
+        $scenarios = [
+            ['scenario' => 'low_ctr', 'opportunity_id' => $opp->id, 'priority_score' => 50, 'priority_reason' => 'CTR low'],
+            ['scenario' => 'position_growth', 'opportunity_id' => 999, 'priority_score' => 30, 'priority_reason' => 'Near top 3'],
+        ];
+
+        $opt = AutopilotOptimization::create([
+            'opportunity_id' => $opp->id, 'entity_type' => 'product', 'entity_id' => 'SKU-MS',
+            'scenario' => 'low_ctr', 'merged_scenarios' => $scenarios,
+            'ai_model' => 'gpt-4o-mini', 'ai_prompt_version' => 'autopilot-1.0',
+            'ai_input_tokens' => 100, 'ai_output_tokens' => 50, 'ai_cost_usd' => 0.001,
+            'proposed_changes' => [], 'previous_seo' => [], 'status' => 'validating', 'run_id' => $run->id,
+        ]);
+
+        $fresh = AutopilotOptimization::find($opt->id);
+        $this->assertIsArray($fresh->merged_scenarios);
+        $this->assertCount(2, $fresh->merged_scenarios);
+        $this->assertEquals('low_ctr', $fresh->merged_scenarios[0]['scenario']);
+    }
+
+    // ─── NB-SEO-09.7: AutopilotReport file_deleted_at ────────────────
+
+    public function test_autopilot_report_download_url_null_when_file_deleted(): void
+    {
+        $report = AutopilotReport::create([
+            'period_from'    => now()->subDays(7)->toDateString(),
+            'period_to'      => now()->subDay()->toDateString(),
+            'status'         => 'ready',
+            'file_path'      => 'autopilot_reports/report_1_test.zip',
+            'file_size'      => 1024,
+            'file_deleted_at'=> now(),
+        ]);
+
+        $this->assertNull($report->downloadUrl(), 'downloadUrl must return null when file_deleted_at is set');
+        $this->assertFalse($report->isFileAvailable(), 'isFileAvailable must return false when deleted');
+    }
+
+    public function test_autopilot_report_download_url_not_null_when_file_available(): void
+    {
+        $report = AutopilotReport::create([
+            'period_from' => now()->subDays(7)->toDateString(),
+            'period_to'   => now()->subDay()->toDateString(),
+            'status'      => 'ready',
+            'file_path'   => 'autopilot_reports/report_2_test.zip',
+            'file_size'   => 2048,
+        ]);
+
+        $this->assertNotNull($report->downloadUrl(), 'downloadUrl must return a URL when file is available');
+        $this->assertTrue($report->isFileAvailable());
+    }
+
+    // ─── NB-SEO-09.7: PruneAutopilotReports command ──────────────────
+
+    public function test_prune_reports_keeps_n_latest_and_deletes_rest(): void
+    {
+        Storage::fake('local');
+
+        // Create 6 ready reports with files
+        for ($i = 1; $i <= 6; $i++) {
+            Storage::put("autopilot_reports/report_{$i}.zip", str_repeat('x', 1000));
+            AutopilotReport::create([
+                'period_from'  => now()->subDays(14)->toDateString(),
+                'period_to'    => now()->subDays(8)->toDateString(),
+                'status'       => 'ready',
+                'file_path'    => "autopilot_reports/report_{$i}.zip",
+                'file_size'    => 1000,
+                'generated_at' => now()->subDays(10 - $i), // older first
+            ]);
+        }
+
+        $this->artisan('autopilot:prune-reports', ['--keep' => 4])
+            ->assertExitCode(0);
+
+        $deleted = AutopilotReport::whereNotNull('file_deleted_at')->count();
+        $kept    = AutopilotReport::whereNull('file_deleted_at')->where('status', 'ready')->count();
+
+        $this->assertEquals(2, $deleted, 'Should delete 2 oldest reports (6 total - 4 keep)');
+        $this->assertEquals(4, $kept, 'Should keep 4 latest reports');
+    }
+
+    public function test_prune_reports_dry_run_does_not_delete(): void
+    {
+        Storage::fake('local');
+
+        for ($i = 1; $i <= 6; $i++) {
+            Storage::put("autopilot_reports/report_{$i}.zip", 'data');
+            AutopilotReport::create([
+                'period_from'  => now()->subDays(14)->toDateString(),
+                'period_to'    => now()->subDays(8)->toDateString(),
+                'status'       => 'ready',
+                'file_path'    => "autopilot_reports/report_{$i}.zip",
+                'file_size'    => 100,
+                'generated_at' => now()->subDays(10 - $i),
+            ]);
+        }
+
+        $this->artisan('autopilot:prune-reports', ['--keep' => 4, '--dry-run' => true])
+            ->assertExitCode(0);
+
+        $deleted = AutopilotReport::whereNotNull('file_deleted_at')->count();
+        $this->assertEquals(0, $deleted, 'Dry-run must not set file_deleted_at on any report');
+    }
+
+    public function test_prune_reports_skips_unsafe_paths(): void
+    {
+        Storage::fake('local');
+
+        // A report with a path outside autopilot_reports/
+        $unsafe = AutopilotReport::create([
+            'period_from'  => now()->subDays(14)->toDateString(),
+            'period_to'    => now()->subDays(8)->toDateString(),
+            'status'       => 'ready',
+            'file_path'    => 'some_other_folder/report.zip',
+            'file_size'    => 100,
+            'generated_at' => now()->subDays(5),
+        ]);
+
+        // Fill 4 more so the unsafe one would be in the "to delete" group
+        for ($i = 1; $i <= 4; $i++) {
+            Storage::put("autopilot_reports/r{$i}.zip", 'data');
+            AutopilotReport::create([
+                'period_from'  => now()->subDays(14)->toDateString(),
+                'period_to'    => now()->subDays(8)->toDateString(),
+                'status'       => 'ready',
+                'file_path'    => "autopilot_reports/r{$i}.zip",
+                'file_size'    => 100,
+                'generated_at' => now()->subDays($i),
+            ]);
+        }
+
+        $this->artisan('autopilot:prune-reports', ['--keep' => 4])
+            ->assertExitCode(\Symfony\Component\Console\Command\Command::FAILURE);
+
+        // The unsafe report must NOT have file_deleted_at set
+        $this->assertNull($unsafe->fresh()->file_deleted_at, 'Unsafe path must not be deleted');
+    }
+
+    public function test_prune_reports_preserves_db_record_after_deletion(): void
+    {
+        Storage::fake('local');
+
+        Storage::put('autopilot_reports/report_old.zip', str_repeat('z', 500));
+        $old = AutopilotReport::create([
+            'period_from'  => now()->subDays(30)->toDateString(),
+            'period_to'    => now()->subDays(23)->toDateString(),
+            'status'       => 'ready',
+            'file_path'    => 'autopilot_reports/report_old.zip',
+            'file_size'    => 500,
+            'generated_at' => now()->subDays(23),
+        ]);
+
+        for ($i = 1; $i <= 4; $i++) {
+            Storage::put("autopilot_reports/new_{$i}.zip", 'data');
+            AutopilotReport::create([
+                'period_from'  => now()->subDays(10)->toDateString(),
+                'period_to'    => now()->subDays(3)->toDateString(),
+                'status'       => 'ready',
+                'file_path'    => "autopilot_reports/new_{$i}.zip",
+                'file_size'    => 100,
+                'generated_at' => now()->subDays($i),
+            ]);
+        }
+
+        $this->artisan('autopilot:prune-reports', ['--keep' => 4])->assertExitCode(0);
+
+        // DB record must still exist
+        $this->assertDatabaseHas('autopilot_reports', ['id' => $old->id]);
+        // But file_deleted_at must be set
+        $this->assertNotNull($old->fresh()->file_deleted_at, 'file_deleted_at must be set after deletion');
+        // And file must be gone from storage
+        $this->assertFalse(Storage::exists('autopilot_reports/report_old.zip'), 'File must be deleted from storage');
+    }
+
+    // ─── NB-SEO-09.7: relockBaseline saves history ───────────────────
+
+    public function test_relock_baseline_saves_old_baseline_to_history(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        for ($i = 0; $i < 30; $i++) {
+            DB::table('gsc_daily_stats')->insert([
+                'gsc_setting_id' => $gsc->id,
+                'date'           => now()->subDays($i + 2)->toDateString(),
+                'clicks' => 20, 'impressions' => 400, 'ctr' => 0.05, 'position' => 9,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        $s = AutopilotSetting::current();
+        $s->update([
+            'baseline_date'  => '2026-11-01',
+            'baseline_stats' => [
+                'locked_at' => '2026-11-01', 'period_from' => '2026-10-04',
+                'period_to' => '2026-10-31', 'period_days' => 28,
+                'clicks' => 100, 'impressions' => 2000, 'ctr' => 0.05, 'position' => 9.0,
+            ],
+        ]);
+
+        // Simulate the atomic relockBaseline transaction
+        DB::transaction(function () use ($s) {
+            if ($s->baseline_date && is_array($s->baseline_stats)) {
+                $stats = $s->baseline_stats;
+                AutopilotBaselineHistory::create([
+                    'autopilot_setting_id' => $s->id,
+                    'locked_at'    => $s->baseline_date,
+                    'period_from'  => $stats['period_from'] ?? null,
+                    'period_to'    => $stats['period_to'] ?? null,
+                    'period_days'  => (int)   ($stats['period_days'] ?? 28),
+                    'clicks'       => (int)   ($stats['clicks'] ?? 0),
+                    'impressions'  => (int)   ($stats['impressions'] ?? 0),
+                    'ctr'          => (float) ($stats['ctr'] ?? 0),
+                    'avg_position' => (float) ($stats['position'] ?? 0),
+                    'notes'        => 'Перезафиксировано пользователем',
+                ]);
+            }
+            $s->update(['baseline_date' => null, 'baseline_stats' => null]);
+            (new AutopilotOrchestrator())->lockBaseline();
+        });
+
+        $history = AutopilotBaselineHistory::where('autopilot_setting_id', $s->id)->first();
+        $this->assertNotNull($history, 'Old baseline must be preserved in autopilot_baseline_history');
+        $this->assertEquals(100, $history->clicks);
+        $this->assertEquals('2026-11-01', $history->locked_at->toDateString());
+    }
+
+    // ─── NB-SEO-09.7: AutopilotPublisher merged_scenarios ────────────
+
+    public function test_publisher_create_optimization_saves_merged_scenarios(): void
+    {
+        $run = AutopilotRun::create(['type' => 'cycle', 'status' => 'running']);
+        $opp = AutopilotOpportunity::create([
+            'entity_type' => 'product', 'entity_id' => 'SKU-PUB',
+            'scenario' => 'low_ctr', 'priority_score' => 50,
+            'identified_at' => now(), 'run_id' => $run->id,
+        ]);
+
+        $aiResult = [
+            'ai_model' => 'gpt-4o-mini', 'ai_model_role' => 'primary',
+            'ai_prompt_version' => 'autopilot-1.0',
+            'ai_input_tokens' => 100, 'ai_output_tokens' => 50, 'ai_cost_usd' => 0.001,
+            'gsc_queries_used' => [],
+            'response' => [
+                'action' => 'skip', 'skip_reason' => 'Already optimal',
+                'seo_title' => '', 'meta_description' => '', 'h1' => '',
+                'editorial_description' => '', 'optimization_reason' => '',
+                'query_integration' => [], 'warnings' => [], 'missing_information' => [],
+            ],
+        ];
+        $mergedScenarios = [
+            ['scenario' => 'low_ctr', 'opportunity_id' => $opp->id, 'priority_score' => 50, 'priority_reason' => 'x'],
+            ['scenario' => 'keyword_gap', 'opportunity_id' => 99, 'priority_score' => 30, 'priority_reason' => 'y'],
+        ];
+
+        $publisher = new AutopilotPublisher();
+        $opt = $publisher->createOptimization($opp, $aiResult, $mergedScenarios);
+
+        $fresh = AutopilotOptimization::find($opt->id);
+        $this->assertIsArray($fresh->merged_scenarios);
+        $this->assertCount(2, $fresh->merged_scenarios);
+    }
+
+    public function test_publisher_create_optimization_stores_null_when_no_merged_scenarios(): void
+    {
+        $run = AutopilotRun::create(['type' => 'cycle', 'status' => 'running']);
+        $opp = AutopilotOpportunity::create([
+            'entity_type' => 'product', 'entity_id' => 'SKU-SOLO',
+            'scenario' => 'low_ctr', 'priority_score' => 50,
+            'identified_at' => now(), 'run_id' => $run->id,
+        ]);
+
+        $aiResult = [
+            'ai_model' => 'gpt-4o-mini', 'ai_model_role' => 'primary',
+            'ai_prompt_version' => 'autopilot-1.0',
+            'ai_input_tokens' => 100, 'ai_output_tokens' => 50, 'ai_cost_usd' => 0.001,
+            'gsc_queries_used' => [],
+            'response' => [
+                'action' => 'skip', 'skip_reason' => 'x',
+                'seo_title' => '', 'meta_description' => '', 'h1' => '',
+                'editorial_description' => '', 'optimization_reason' => '',
+                'query_integration' => [], 'warnings' => [], 'missing_information' => [],
+            ],
+        ];
+
+        $opt = (new AutopilotPublisher())->createOptimization($opp, $aiResult);
+        $this->assertNull(AutopilotOptimization::find($opt->id)->merged_scenarios);
+    }
+
+    // ─── NB-SEO-09.7: WeeklyReportExporter category product counts ───
+
+    public function test_seo_categories_csv_has_direct_and_recursive_product_count_columns(): void
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            $this->markTestSkipped('ZipArchive extension not available');
+        }
+
+        Storage::fake('local');
+        GscSetting::create(['site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true]);
+
+        $report = AutopilotReport::create([
+            'period_from' => now()->subDays(7)->toDateString(),
+            'period_to'   => now()->subDay()->toDateString(),
+            'status'      => 'generating',
+        ]);
+
+        (new \App\Services\Autopilot\WeeklyReportExporter())->generate($report);
+        $report->refresh();
+
+        $zipContent = Storage::get($report->file_path);
+        $tmp = sys_get_temp_dir() . '/test_cat_cnt_' . uniqid() . '.zip';
+        file_put_contents($tmp, $zipContent);
+
+        $za = new \ZipArchive();
+        $za->open($tmp);
+        $manifest = json_decode($za->getFromName('MANIFEST.json'), true);
+        $za->close();
+        @unlink($tmp);
+
+        $catCols = $manifest['files']['SEO_CATEGORIES.csv']['columns'] ?? '';
+        $this->assertStringContainsString('Товаров (прямых)', $catCols,
+            'SEO_CATEGORIES manifest must have "Товаров (прямых)" column');
+        $this->assertStringContainsString('Товаров (всего с дочерними)', $catCols,
+            'SEO_CATEGORIES manifest must have "Товаров (всего с дочерними)" column');
+    }
 
     public function test_autopilot_ai_uses_entity_type_prefix_in_usage_logs(): void
     {

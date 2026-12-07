@@ -21,6 +21,7 @@ class AutopilotReport extends Model
         'download_count',
         'error_message',
         'scaling_recommendations',
+        'file_deleted_at',
         'run_id',
     ];
 
@@ -29,6 +30,7 @@ class AutopilotReport extends Model
         'period_to'              => 'date',
         'generated_at'           => 'datetime',
         'expires_at'             => 'datetime',
+        'file_deleted_at'        => 'datetime',
         'scaling_recommendations'=> 'array',
     ];
 
@@ -39,10 +41,15 @@ class AutopilotReport extends Model
 
     public function downloadUrl(): ?string
     {
-        if ($this->status !== 'ready' || !$this->file_path) {
+        if ($this->status !== 'ready' || !$this->file_path || $this->file_deleted_at) {
             return null;
         }
         return route('admin.reports.download', $this->id);
+    }
+
+    public function isFileAvailable(): bool
+    {
+        return $this->status === 'ready' && (bool) $this->file_path && !$this->file_deleted_at;
     }
 
     public function fileSizeKb(): string

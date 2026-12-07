@@ -53,6 +53,14 @@ Schedule::command('gsc:sync-incremental')
     ->withoutOverlapping(60)
     ->runInBackground();
 
+// Monthly ZIP report cleanup — keeps 4 latest, soft-deletes older files.
+// Runs at 04:00 on the 1st of each month; withoutOverlapping(5) prevents double-runs.
+Schedule::command('autopilot:prune-reports')
+    ->monthlyOn(1, '04:00')
+    ->withoutOverlapping(5)
+    ->runInBackground()
+    ->name('autopilot-report-prune');
+
 Schedule::command('queue:work', [
     'database',
     '--stop-when-empty',

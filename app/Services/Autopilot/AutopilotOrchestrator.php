@@ -3,10 +3,14 @@
 namespace App\Services\Autopilot;
 
 use App\Exceptions\BudgetLimitException;
+use App\Models\AutopilotBaselineHistory;
 use App\Models\AutopilotOpportunity;
+use App\Models\AutopilotOptimization;
 use App\Models\AutopilotRun;
 use App\Models\AutopilotSetting;
 use App\Models\GscSetting;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class AutopilotOrchestrator
@@ -50,11 +54,26 @@ class AutopilotOrchestrator
             $oppsFound = $opportunities->count();
             $run->update(['pages_analyzed' => $oppsFound, 'opportunities_found' => $oppsFound]);
 
-            // Step 3: Optimize top N actionable opportunities
-            $actionable = $opportunities
-                ->filter(fn ($o) => $o->status === 'pending')
+            // Step 3: Deduplicate by entity (merge multiple scenarios into one optimization)
+            [$deduped, $mergedData] = $this->deduplicateOpportunities(
+                $opportunities->filter(fn ($o) => $o->status === 'pending')
+            );
+
+            // Daily limit: count distinct entity keys already processed today (across ALL runs)
+            $todayEntityKeys = DB::table('autopilot_optimizations')
+                ->whereIn('status', ['processing', 'published', 'validating'])
+                ->whereDate('created_at', today())
+                ->get(['entity_type', 'entity_id'])
+                ->map(fn ($r) => "{$r->entity_type}:{$r->entity_id}")
+                ->unique()
+                ->values()
+                ->all();
+
+            $slotsLeft  = max(0, $this->setting->max_pages_per_day - count($todayEntityKeys));
+            $actionable = $deduped
+                ->filter(fn ($o) => !in_array("{$o->entity_type}:{$o->entity_id}", $todayEntityKeys, true))
                 ->sortByDesc('priority_score')
-                ->take($this->setting->max_pages_per_day);
+                ->take($slotsLeft);
 
             $optimizer  = new AutopilotAiOptimizer($this->setting);
             $validator  = new SeoChangeValidator();
@@ -65,11 +84,37 @@ class AutopilotOrchestrator
             $totalCost = 0.0;
 
             foreach ($actionable as $opp) {
+                $key = "{$opp->entity_type}:{$opp->entity_id}";
+
                 try {
+                    // Idempotency: skip if this run already created an optimization for this entity
+                    $existing = AutopilotOptimization::where('run_id', $run->id)
+                        ->where('entity_type', $opp->entity_type)
+                        ->where('entity_id', $opp->entity_id)
+                        ->exists();
+                    if ($existing) {
+                        $opp->markSkipped('Идемпотентность: оптимизация для этой сущности уже создана в текущем запуске.');
+                        continue;
+                    }
+
+                    // Pre-flight cooldown: re-check if published within min_days_between_changes
+                    $recentOpt = AutopilotOptimization::where('entity_type', $opp->entity_type)
+                        ->where('entity_id', $opp->entity_id)
+                        ->where('status', 'published')
+                        ->where('published_at', '>=', now()->subDays($this->setting->min_days_between_changes))
+                        ->exists();
+                    if ($recentOpt) {
+                        $opp->markSkipped("Cooldown: страница была оптимизирована менее {$this->setting->min_days_between_changes} дн. назад.");
+                        continue;
+                    }
+
                     $opp->markProcessing();
 
-                    $aiResult  = $optimizer->optimize($opp);
-                    $opt       = $publisher->createOptimization($opp, $aiResult);
+                    $mergedScenarios = $mergedData[$key]['scenarios'] ?? [];
+                    $mergedQueries   = $mergedData[$key]['queries']   ?? [];
+
+                    $aiResult  = $optimizer->optimize($opp, $mergedScenarios, $mergedQueries);
+                    $opt       = $publisher->createOptimization($opp, $aiResult, $mergedScenarios);
 
                     $validation = $validator->validate($aiResult['response'], $opp->entity_type, $opp->entity_id);
                     $opt->update(['validation_warnings' => $validation['warnings']]);
@@ -148,7 +193,8 @@ class AutopilotOrchestrator
 
     /**
      * Store baseline stats when autopilot is first enabled.
-     * Called from the Filament page when is_enabled is toggled to true.
+     * Uses AnalysisPeriodResolver so the baseline window matches the analysis window exactly.
+     * Called from the Filament page (relockBaseline wraps this in a transaction).
      */
     public function lockBaseline(): void
     {
@@ -158,26 +204,78 @@ class AutopilotOrchestrator
         if (!$gsc) return;
 
         try {
-            $stats = \Illuminate\Support\Facades\DB::table('gsc_daily_stats')
+            $period = AnalysisPeriodResolver::resolve($gsc->id, $this->setting->analysis_period_days);
+
+            if (!$period['is_complete']) {
+                Log::warning("Autopilot: cannot lock baseline — {$period['reason']}");
+                return;
+            }
+
+            $stats = DB::table('gsc_daily_stats')
                 ->where('gsc_setting_id', $gsc->id)
-                ->whereBetween('date', [now()->subDays(28)->toDateString(), now()->subDays(2)->toDateString()])
-                ->selectRaw('SUM(clicks) as clicks, SUM(impressions) as impressions,
-                    SUM(clicks)/NULLIF(SUM(impressions),0) as ctr,
-                    SUM(impressions*position)/NULLIF(SUM(impressions),0) as position')
+                ->whereBetween('date', [$period['date_from'], $period['date_to']])
+                ->selectRaw(
+                    'SUM(clicks) as clicks, SUM(impressions) as impressions,
+                     SUM(clicks)/NULLIF(SUM(impressions),0) as ctr,
+                     SUM(impressions*position)/NULLIF(SUM(impressions),0) as position'
+                )
                 ->first();
 
             $this->setting->update([
                 'baseline_date'  => today()->toDateString(),
                 'baseline_stats' => [
+                    'locked_at'   => today()->toDateString(),
+                    'period_from' => $period['date_from'],
+                    'period_to'   => $period['date_to'],
+                    'period_days' => $period['distinct_days'],
                     'clicks'      => (int)   ($stats?->clicks ?? 0),
                     'impressions' => (int)   ($stats?->impressions ?? 0),
                     'ctr'         => (float) ($stats?->ctr ?? 0),
                     'position'    => (float) ($stats?->position ?? 0),
-                    'period_days' => 28,
                 ],
             ]);
         } catch (\Throwable $e) {
             Log::warning("Autopilot: could not lock baseline", ['error' => $e->getMessage()]);
         }
+    }
+
+    /**
+     * Deduplicate opportunities by entity_type+entity_id.
+     * Returns the primary opportunity per entity (highest priority_score) and
+     * a merged data map keyed by "entity_type:entity_id".
+     *
+     * @return array{0: Collection, 1: array<string, array{scenarios: array, queries: array}>}
+     */
+    private function deduplicateOpportunities(Collection $pending): array
+    {
+        $primaryOpps = collect();
+        $mergedData  = [];
+
+        $pending->groupBy(fn ($o) => "{$o->entity_type}:{$o->entity_id}")
+            ->each(function (Collection $group) use (&$primaryOpps, &$mergedData) {
+                $sorted  = $group->sortByDesc('priority_score');
+                $primary = $sorted->first();
+                $key     = "{$primary->entity_type}:{$primary->entity_id}";
+
+                $mergedData[$key] = [
+                    'scenarios' => $sorted->map(fn ($o) => [
+                        'scenario'       => $o->scenario,
+                        'opportunity_id' => $o->id,
+                        'priority_score' => $o->priority_score,
+                        'priority_reason'=> $o->priority_reason,
+                    ])->values()->toArray(),
+                    'queries' => $group->count() > 1
+                        ? $group->flatMap(fn ($o) => $o->top_queries ?? [])
+                                ->unique(fn ($q) => $q['query'] ?? '')
+                                ->values()
+                                ->take(15)
+                                ->toArray()
+                        : ($primary->top_queries ?? []),
+                ];
+
+                $primaryOpps->push($primary);
+            });
+
+        return [$primaryOpps->sortByDesc('priority_score'), $mergedData];
     }
 }

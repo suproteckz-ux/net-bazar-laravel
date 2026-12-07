@@ -4,6 +4,8 @@ namespace App\Filament\Pages;
 
 use App\Jobs\GenerateAutopilotReportJob;
 use App\Jobs\RunAutopilotCycleJob;
+use App\Models\AutopilotBaselineHistory;
+use App\Models\AutopilotReport;
 use App\Models\AutopilotRun;
 use App\Models\AutopilotSetting;
 use App\Models\GscSetting;
@@ -288,15 +290,46 @@ class SeoAutopilot extends Page
     }
 
     /**
-     * Re-lock baseline with current GSC data.
-     * Clears the existing baseline first, then re-locks using the corrected analysis period.
-     * Use when the stored baseline was captured before a data-period fix.
+     * Atomically re-lock baseline: save old baseline to history, clear, then re-lock.
+     * Uses AnalysisPeriodResolver so the new baseline matches the actual GSC data window.
      */
     public function relockBaseline(): void
     {
         try {
-            AutopilotSetting::current()->update(['baseline_date' => null, 'baseline_stats' => null]);
-            (new AutopilotOrchestrator())->lockBaseline();
+            DB::transaction(function () {
+                $setting = AutopilotSetting::current();
+
+                // Archive the existing baseline before clearing
+                if ($setting->baseline_date && is_array($setting->baseline_stats)) {
+                    $stats = $setting->baseline_stats;
+                    AutopilotBaselineHistory::create([
+                        'autopilot_setting_id' => $setting->id,
+                        'locked_at'    => $setting->baseline_date,
+                        'period_from'  => $stats['period_from'] ?? null,
+                        'period_to'    => $stats['period_to']   ?? null,
+                        'period_days'  => (int)   ($stats['period_days']  ?? 28),
+                        'clicks'       => (int)   ($stats['clicks']       ?? 0),
+                        'impressions'  => (int)   ($stats['impressions']  ?? 0),
+                        'ctr'          => (float) ($stats['ctr']          ?? 0),
+                        'avg_position' => (float) ($stats['position']     ?? 0),
+                        'notes'        => 'Перезафиксировано пользователем',
+                    ]);
+                }
+
+                // Clear baseline so lockBaseline() will proceed
+                $setting->update(['baseline_date' => null, 'baseline_stats' => null]);
+
+                // Re-lock using AnalysisPeriodResolver (via refreshed orchestrator)
+                (new AutopilotOrchestrator())->lockBaseline();
+
+                // Verify the new baseline was actually set
+                if (!$setting->fresh()->baseline_date) {
+                    throw new \RuntimeException(
+                        'Не удалось зафиксировать baseline — недостаточно данных GSC (< 28 дней).'
+                    );
+                }
+            });
+
             Notification::make()->title('Базовые данные обновлены')->success()->send();
         } catch (\Throwable $e) {
             Notification::make()
@@ -522,8 +555,18 @@ class SeoAutopilot extends Page
 
         $baselineInfo = '';
         if ($s->baseline_date && $s->baseline_stats) {
-            $stats = $s->baseline_stats;
-            $baselineInfo = "Базовые данные зафиксированы {$s->baseline_date->format('d.m.Y')}: {$stats['clicks']} кл., позиция " . round($stats['position'] ?? 0, 1) . '.';
+            $stats     = $s->baseline_stats;
+            $lockedOn  = $s->baseline_date->format('d.m.Y');
+            $clicks    = (int) ($stats['clicks'] ?? 0);
+            $position  = round($stats['position'] ?? 0, 1);
+            $baselineInfo = "Базовые данные зафиксированы {$lockedOn}: {$clicks} кл., позиция {$position}";
+            if (!empty($stats['period_from']) && !empty($stats['period_to'])) {
+                $pFrom = \Carbon\Carbon::parse($stats['period_from'])->format('d.m.Y');
+                $pTo   = \Carbon\Carbon::parse($stats['period_to'])->format('d.m.Y');
+                $pDays = (int) ($stats['period_days'] ?? 28);
+                $baselineInfo .= " (период: {$pFrom} — {$pTo}, {$pDays} дн.)";
+            }
+            $baselineInfo .= '.';
         }
 
         $relockBtn = $s->baseline_date
@@ -702,10 +745,7 @@ class SeoAutopilot extends Page
     private function renderReportsTable(): HtmlString
     {
         try {
-            $reports = DB::table('autopilot_reports')
-                ->orderByDesc('created_at')
-                ->limit(20)
-                ->get();
+            $reports = AutopilotReport::orderByDesc('created_at')->limit(20)->get();
         } catch (\Throwable) {
             $reports = collect();
         }
@@ -733,11 +773,13 @@ class SeoAutopilot extends Page
             $period= e($r->period_from) . ' — ' . e($r->period_to);
 
             $action = '';
-            if ($r->status === 'ready' && $r->file_path) {
+            if ($r->status === 'ready' && $r->file_path && !$r->file_deleted_at) {
                 $url    = route('admin.reports.download', $r->id);
                 $action = "<a href='" . e($url) . "' style='color:#2563eb;text-decoration:none;font-size:12px;font-weight:500;'>⬇ Скачать ZIP</a>";
+            } elseif ($r->status === 'ready' && $r->file_deleted_at) {
+                $deletedDate = $r->file_deleted_at->format('d.m.Y');
+                $action = "<span style='color:#9ca3af;font-size:11px;'>Удалён {$deletedDate}</span>";
             } elseif ($r->status === 'failed' && $r->error_message) {
-                // Strip server paths before displaying
                 $msg = mb_substr($r->error_message, 0, 200);
                 $msg = preg_replace('#[A-Za-z]:\\\\[^\s]+#', '[path]', $msg);
                 $msg = preg_replace('#/[a-z][a-z0-9/._-]*/[a-z][a-z0-9/._-]*\.php(:\d+)?#i', '[file]', $msg);

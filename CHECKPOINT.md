@@ -1,7 +1,7 @@
-# CHECKPOINT: NB-SEO-09.6 — Final autopilot diagnostics and execution readiness
+# CHECKPOINT: NB-SEO-09.7 — Autopilot execution safety and report retention
 
 **Date:** 2026-12-07
-**Tests:** 720 passed, 0 failed
+**Tests:** 745 passed, 0 failed
 **Branch:** master
 
 ---
@@ -16,7 +16,8 @@
 | `d0e6c98` | fix(seo): NB-SEO-09.3 — restore GSC data completeness and secure report downloads |
 | `e38e0b7` | fix(seo): NB-SEO-09.4 — memory-efficient resumable GSC page-query import |
 | `499b94f` | fix(seo): NB-SEO-09.5 — fix GSC coverage and autopilot candidate selection |
-| *(this commit)* | fix(seo): NB-SEO-09.6 — final autopilot diagnostics and execution readiness |
+| `e937e02` | fix(seo): NB-SEO-09.6 — final autopilot diagnostics and execution readiness |
+| *(this commit)* | fix(seo): NB-SEO-09.7 — autopilot execution safety and report retention |
 
 ---
 
