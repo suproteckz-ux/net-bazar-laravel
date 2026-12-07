@@ -207,6 +207,8 @@ class SeoAutopilot extends Page
      * Dry-run: GSC suitability check + opportunity analysis.
      * No AI calls, no publishing, no budget spent.
      * Works even when autopilot is disabled.
+     * All created opportunities are marked 'blocked' at the end to prevent
+     * multiple dry-runs from accumulating 'pending' records in the DB.
      */
     public function dryRun(): void
     {
@@ -234,6 +236,14 @@ class SeoAutopilot extends Page
             $pending    = $opps->filter(fn ($o) => $o->status === 'pending')->count();
             $successful = $opps->filter(fn ($o) => $o->status === 'blocked')->count();
 
+            // Per-scenario breakdown (not limited by max_pages_per_day — full picture)
+            $byCounts = [
+                'low_ctr'          => $opps->where('scenario', 'low_ctr')->count(),
+                'position_growth'  => $opps->where('scenario', 'position_growth')->count(),
+                'keyword_gap'      => $opps->where('scenario', 'keyword_gap')->count(),
+                'performance_drop' => $opps->where('scenario', 'performance_drop')->count(),
+            ];
+
             $run->markCompleted([
                 'pages_analyzed'     => $found,
                 'opportunities_found'=> $pending,
@@ -241,26 +251,56 @@ class SeoAutopilot extends Page
                     'dry_run'         => true,
                     'entity_mapping'  => $mapping,
                     'data_warnings'   => $report['warnings'],
+                    'scenario_counts' => $byCounts,
                 ],
             ]);
 
-            $body = "Возможностей: {$pending}. Защищённых успешных: {$successful}. Всего страниц: {$found}.";
+            // Block all analysis-run opportunities so multiple dry-runs don't accumulate
+            // 'pending' records that could confuse monitoring queries.
+            \App\Models\AutopilotOpportunity::where('run_id', $run->id)
+                ->where('status', 'pending')
+                ->update(['status' => 'blocked', 'skip_reason' => 'Предварительный анализ — не требует действий.']);
+
+            // 7-point breakdown notification
+            $lines = [
+                "Страниц GSC: {$found}. Возможностей: {$pending}. Успешных (защита): {$successful}.",
+                "A «Низкий CTR»: {$byCounts['low_ctr']} · B «Рост позиций»: {$byCounts['position_growth']} · C «Запросы»: {$byCounts['keyword_gap']} · D «Спад»: {$byCounts['performance_drop']}.",
+            ];
             if ($mapping['mapping_pct'] < 30 && $mapping['total_pages'] > 10) {
-                $pct  = $mapping['mapping_pct'];
-                $body .= " ⚠ Привязка URL: {$pct}% — возможна потеря кандидатов.";
+                $pct    = $mapping['mapping_pct'];
+                $lines[] = "⚠ Привязка URL: {$pct}% — возможна потеря кандидатов.";
             }
             if (!empty($report['warnings'])) {
-                $body .= ' ' . implode(' ', array_slice($report['warnings'], 0, 2));
+                $lines[] = implode(' ', array_slice($report['warnings'], 0, 2));
             }
 
             Notification::make()
                 ->title('Предварительный анализ завершён')
-                ->body($body)
+                ->body(implode(' ', $lines))
                 ->success()->send();
 
         } catch (\Throwable $e) {
             Notification::make()
                 ->title('Ошибка анализа')
+                ->body(mb_substr($e->getMessage(), 0, 200))
+                ->danger()->send();
+        }
+    }
+
+    /**
+     * Re-lock baseline with current GSC data.
+     * Clears the existing baseline first, then re-locks using the corrected analysis period.
+     * Use when the stored baseline was captured before a data-period fix.
+     */
+    public function relockBaseline(): void
+    {
+        try {
+            AutopilotSetting::current()->update(['baseline_date' => null, 'baseline_stats' => null]);
+            (new AutopilotOrchestrator())->lockBaseline();
+            Notification::make()->title('Базовые данные обновлены')->success()->send();
+        } catch (\Throwable $e) {
+            Notification::make()
+                ->title('Ошибка обновления базовых данных')
                 ->body(mb_substr($e->getMessage(), 0, 200))
                 ->danger()->send();
         }
@@ -486,6 +526,10 @@ class SeoAutopilot extends Page
             $baselineInfo = "Базовые данные зафиксированы {$s->baseline_date->format('d.m.Y')}: {$stats['clicks']} кл., позиция " . round($stats['position'] ?? 0, 1) . '.';
         }
 
+        $relockBtn = $s->baseline_date
+            ? '<button wire:click="relockBaseline" style="background:#374151;color:#fbbf24;border:1px solid #78350f;border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;" title="Переопределить базовые данные с текущим периодом GSC">⟳ Базовые данные</button>'
+            : '';
+
         $html = '<div style="background:#111827;border:1px solid #374151;border-radius:8px;padding:12px 16px;margin-bottom:12px;font-size:13px;color:#d1d5db;">'
             . '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">'
             . '<span style="font-weight:600;">' . $status . '</span>'
@@ -493,6 +537,7 @@ class SeoAutopilot extends Page
             . ($baselineInfo ? '<span style="color:#6b7280;font-size:12px;">' . e($baselineInfo) . '</span>' : '')
             . '<button wire:click="runNow" style="background:#1d4ed8;color:white;border:none;border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;" title="Боевой запуск (требует включённый автопилот)">▶ Запустить сейчас</button>'
             . '<button wire:click="dryRun" style="background:#374151;color:#d1d5db;border:1px solid #4b5563;border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;" title="Только анализ — без AI-запросов и публикаций">🔍 Предварительный анализ</button>'
+            . $relockBtn
             . '</div>'
             . '<div style="margin-top:8px;font-size:12px;color:#9ca3af;line-height:1.5;">' . e($runLine) . '</div>'
             . '</div>';

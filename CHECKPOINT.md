@@ -1,7 +1,7 @@
-# CHECKPOINT: NB-SEO-09.5 — Fix GSC coverage and autopilot candidate selection
+# CHECKPOINT: NB-SEO-09.6 — Final autopilot diagnostics and execution readiness
 
 **Date:** 2026-12-07
-**Tests:** 707 passed, 0 failed
+**Tests:** 720 passed, 0 failed
 **Branch:** master
 
 ---
@@ -15,7 +15,63 @@
 | `ce61daa` | fix(seo): NB-SEO-09.2 — report export fix and autopilot acceptance |
 | `d0e6c98` | fix(seo): NB-SEO-09.3 — restore GSC data completeness and secure report downloads |
 | `e38e0b7` | fix(seo): NB-SEO-09.4 — memory-efficient resumable GSC page-query import |
-| *(this commit)* | fix(seo): NB-SEO-09.5 — fix GSC coverage and autopilot candidate selection |
+| `499b94f` | fix(seo): NB-SEO-09.5 — fix GSC coverage and autopilot candidate selection |
+| *(this commit)* | fix(seo): NB-SEO-09.6 — final autopilot diagnostics and execution readiness |
+
+---
+
+## NB-SEO-09.6 — Root causes and fixes
+
+### 1. P0 — dryRun() shows "Возможностей: 0" despite 35 pending in DB
+
+**Root cause:** `SeoOpportunityAnalyzer::runScenariosForPage()` built `$base` without a `'status'` key. `AutopilotOpportunity::create($base)` persists to DB (DB column defaults to `'pending'`), but the **returned in-memory model** has `status = null` since the key was absent from the create array. `dryRun()` then filtered `$o->status === 'pending'` on the in-memory collection and got 0.
+
+**Fix:** Added `'status' => 'pending'` to `$base` in `SeoOpportunityAnalyzer::runScenariosForPage()`. Now the in-memory model and DB both have `status = 'pending'` for non-blocked scenarios.
+
+### 2. P0 — dryRun() shows flat 3-part notification instead of 7-point breakdown
+
+**Fix:** `dryRun()` now computes per-scenario counts (`low_ctr`, `position_growth`, `keyword_gap`, `performance_drop`) and builds a 7-point notification. The count is NOT limited by `max_pages_per_day` — full picture shown. Scenario counts also saved to `metadata.scenario_counts` on the AutopilotRun.
+
+### 3. P0 — Multiple dry-runs accumulate 'pending' opportunities in DB
+
+**Root cause:** Each `dryRun()` call creates new DB records via `analyze()`, leaving them as `pending`. Future monitoring queries could be confused by stale pending records from many runs.
+
+**Fix:** After counting, `dryRun()` bulk-updates all `run_id` opps to `status='blocked'` with `skip_reason='Предварительный анализ — не требует действий.'`. Cycle runs are unaffected (they create their own fresh records via `analyze()`).
+
+### 4. P1 — SEO_OPPORTUNITIES.csv missing run_id column
+
+**Fix:** `exportSeoOpportunities()` now selects `run_id` and adds it as column 2 ("ID запуска"). MANIFEST.json columnMap updated.
+
+### 5. P1 — ANALYSIS_PROMPT.md false statement "всегда имеют меньше"
+
+**Root cause:** The prompt said "GSC_PAGES и GSC_QUERIES всегда имеют меньше показов, чем GSC_DAILY" which is not always true (data above anonymity threshold can match).
+
+**Fix:** Changed "всегда" to "как правило". Added clarifying note "Расхождение не означает ошибку."
+
+### 6. P1 — ERRORS.csv only showed period-scoped errors
+
+**Fix:** `exportErrorsStr()` now fetches ALL historical errors (removed `whereBetween` filter). Added `'Период'` column: `'текущий'` if within report period, `'исторический'` otherwise. Analyst can filter the column to see current-period issues only or full history. MANIFEST.json updated.
+
+### 7. P1 — Entity mapping diagnostic: null count is now rows AND URLs
+
+**Fix:** `gscCoverageStats()` already used `COUNT(DISTINCT page)` for `mapped_null`. Added `null_rows` = raw `COUNT(*)` for null entity rows (not distinct). `buildSummary()` now shows "null: X URL (Y строк)" — both numbers visible. Also added `recent_mapping_pct` = mapping % for the last 28 days.
+
+### 8. P1 — Baseline reset mechanism
+
+**Root cause:** The existing baseline was locked before the analysis period fix (NB-SEO-09.5). The owner needs to re-lock with corrected data.
+
+**Fix:** Added `relockBaseline()` action to `SeoAutopilot` Filament page. Clears `baseline_date`/`baseline_stats`, then calls `AutopilotOrchestrator::lockBaseline()` which re-locks using `MAX(date)` from `gsc_daily_stats`. A "⟳ Базовые данные" button appears in the status bar only when a baseline exists.
+
+---
+
+## Owner actions after NB-SEO-09.6 Deploy
+
+1. `php artisan migrate` (no new migrations in this release)
+2. Click **"⟳ Базовые данные"** in the SEO Автопилот status bar to re-lock baseline with corrected data
+3. Run **"🔍 Предварительный анализ"** — notification should now show correct opportunity counts
+4. Regenerate ZIP report to get corrected ERRORS.csv (historical errors), SEO_OPPORTUNITIES.csv (run_id column), SUMMARY.md (null rows + recent mapping %)
+
+> **Category URL slugs (separate):** `kaspi_categories.url_slug` is still NULL for all categories — the command `php artisan netbazar:generate-category-slugs` has never been run. Until then, GscUrlResolver cannot match `/catalog/{slug}` URLs and category pages remain unresolved. This is a data-population task, not a code fix.
 
 ---
 

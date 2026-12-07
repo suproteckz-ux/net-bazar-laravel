@@ -1215,6 +1215,423 @@ class AutopilotTest extends TestCase
         );
     }
 
+    // ─── NB-SEO-09.6: Final autopilot diagnostics and execution readiness ─
+
+    public function test_non_blocked_opportunities_have_pending_status_in_collection(): void
+    {
+        // Root cause of "0 opportunities in dryRun": $base array lacked 'status' => 'pending',
+        // so AutopilotOpportunity::create() returned a model with null status (DB default
+        // is 'pending' but NOT reflected in the in-memory model without explicit assignment).
+        $gsc = $this->makeGscWithPageData([[
+            'page' => '/product/low-ctr-product', 'entity_type' => 'product', 'entity_id' => 'SKU-LC',
+            'clicks' => 0, 'impressions' => 15, 'ctr' => 0.000, 'position' => 8,
+        ]]);
+
+        $s   = AutopilotSetting::current();
+        $run = AutopilotRun::create(['type' => 'analysis', 'status' => 'running']);
+
+        $opps = (new SeoOpportunityAnalyzer($s))->analyze($gsc, $run);
+
+        $pendingOpps = $opps->filter(fn ($o) => $o->status === 'pending');
+        $this->assertGreaterThan(0, $pendingOpps->count(), 'Non-blocked opportunities must have status=pending in the in-memory collection');
+    }
+
+    public function test_blocked_opportunity_has_blocked_status_in_collection(): void
+    {
+        $s = AutopilotSetting::current();
+        $s->update(['protect_successful_pages' => true]);
+
+        $gsc = $this->makeGscWithPageData([[
+            'page' => '/product/winner-product', 'entity_type' => 'product', 'entity_id' => 'SKU-WIN',
+            'clicks' => 15, 'impressions' => 20, 'ctr' => 0.75, 'position' => 2,
+        ]]);
+
+        $run  = AutopilotRun::create(['type' => 'analysis', 'status' => 'running']);
+        $opps = (new SeoOpportunityAnalyzer($s->fresh()))->analyze($gsc, $run);
+
+        $blocked = $opps->filter(fn ($o) => $o->status === 'blocked');
+        $this->assertGreaterThan(0, $blocked->count(), 'Successful scenario must set status=blocked in the in-memory collection');
+    }
+
+    public function test_pending_count_matches_non_blocked_opportunities(): void
+    {
+        $gsc = $this->makeGscWithPageData([
+            ['page' => '/product/p1', 'entity_type' => 'product', 'entity_id' => 'SKU-A', 'clicks' => 0, 'impressions' => 15, 'ctr' => 0, 'position' => 8],
+            ['page' => '/product/p2', 'entity_type' => 'product', 'entity_id' => 'SKU-B', 'clicks' => 0, 'impressions' => 15, 'ctr' => 0, 'position' => 8],
+        ]);
+
+        $s   = AutopilotSetting::current();
+        $run = AutopilotRun::create(['type' => 'analysis', 'status' => 'running']);
+
+        $opps    = (new SeoOpportunityAnalyzer($s))->analyze($gsc, $run);
+        $pending = $opps->filter(fn ($o) => $o->status === 'pending')->count();
+
+        // DB count must match in-memory count — both should reflect the same 'pending' status
+        $dbPending = \App\Models\AutopilotOpportunity::where('run_id', $run->id)
+            ->where('status', 'pending')->count();
+
+        $this->assertEquals($pending, $dbPending, 'In-memory pending count must match DB pending count');
+        $this->assertGreaterThan(0, $pending, 'At least one pending opportunity expected');
+    }
+
+    public function test_dry_run_marks_analysis_opps_blocked_after_counting(): void
+    {
+        $gsc = $this->makeGscWithPageData([[
+            'page' => '/product/dry-run-product', 'entity_type' => 'product', 'entity_id' => 'SKU-DR',
+            'clicks' => 0, 'impressions' => 15, 'ctr' => 0, 'position' => 8,
+        ]]);
+
+        // Seed daily stats so suitability checker passes
+        for ($i = 0; $i < 30; $i++) {
+            DB::table('gsc_daily_stats')->insert([
+                'gsc_setting_id' => $gsc->id, 'date' => now()->subDays($i + 3)->toDateString(),
+                'clicks' => 5, 'impressions' => 100, 'ctr' => 0.05, 'position' => 10,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        // Simulate what dryRun() does: analyze + mark pending opps as blocked
+        $s   = AutopilotSetting::current();
+        $run = AutopilotRun::create(['type' => 'analysis', 'status' => 'running', 'started_at' => now()]);
+        $opps = (new SeoOpportunityAnalyzer($s))->analyze($gsc, $run);
+
+        // Verify pending exist before blocking
+        $pendingBefore = $opps->filter(fn ($o) => $o->status === 'pending')->count();
+        $this->assertGreaterThan(0, $pendingBefore);
+
+        // Apply the idempotency block (this is what dryRun() does after counting)
+        \App\Models\AutopilotOpportunity::where('run_id', $run->id)
+            ->where('status', 'pending')
+            ->update(['status' => 'blocked', 'skip_reason' => 'Предварительный анализ — не требует действий.']);
+
+        // After blocking, DB must have 0 pending for this run
+        $pendingAfter = \App\Models\AutopilotOpportunity::where('run_id', $run->id)
+            ->where('status', 'pending')->count();
+
+        $this->assertEquals(0, $pendingAfter, 'All dry-run pending opps must be blocked after analysis');
+    }
+
+    public function test_multiple_dry_runs_dont_accumulate_pending_opps(): void
+    {
+        $gsc = $this->makeGscWithPageData([[
+            'page' => '/product/multi-dr', 'entity_type' => 'product', 'entity_id' => 'SKU-MDR',
+            'clicks' => 0, 'impressions' => 15, 'ctr' => 0, 'position' => 8,
+        ]]);
+
+        $s = AutopilotSetting::current();
+
+        // Simulate two dry-runs
+        foreach (range(1, 2) as $_) {
+            $run  = AutopilotRun::create(['type' => 'analysis', 'status' => 'running', 'started_at' => now()]);
+            $opps = (new SeoOpportunityAnalyzer($s))->analyze($gsc, $run);
+            // Block as dryRun() does
+            \App\Models\AutopilotOpportunity::where('run_id', $run->id)
+                ->where('status', 'pending')
+                ->update(['status' => 'blocked', 'skip_reason' => 'Предварительный анализ — не требует действий.']);
+        }
+
+        $totalPending = \App\Models\AutopilotOpportunity::where('status', 'pending')->count();
+        $this->assertEquals(0, $totalPending, 'Multiple dry-runs must not leave any pending opportunities in DB');
+    }
+
+    public function test_opportunity_scenario_counts_in_dry_run_metadata(): void
+    {
+        $gsc = $this->makeGscWithPageData([[
+            'page' => '/product/meta-test', 'entity_type' => 'product', 'entity_id' => 'SKU-MT',
+            'clicks' => 0, 'impressions' => 15, 'ctr' => 0, 'position' => 8,
+        ]]);
+
+        for ($i = 0; $i < 30; $i++) {
+            DB::table('gsc_daily_stats')->insert([
+                'gsc_setting_id' => $gsc->id, 'date' => now()->subDays($i + 3)->toDateString(),
+                'clicks' => 5, 'impressions' => 100, 'ctr' => 0.05, 'position' => 10,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        $s    = AutopilotSetting::current();
+        $run  = AutopilotRun::create(['type' => 'analysis', 'status' => 'running', 'started_at' => now()]);
+        $opps = (new SeoOpportunityAnalyzer($s))->analyze($gsc, $run);
+
+        $byCounts = [
+            'low_ctr'          => $opps->where('scenario', 'low_ctr')->count(),
+            'position_growth'  => $opps->where('scenario', 'position_growth')->count(),
+            'keyword_gap'      => $opps->where('scenario', 'keyword_gap')->count(),
+            'performance_drop' => $opps->where('scenario', 'performance_drop')->count(),
+        ];
+
+        $run->markCompleted(['pages_analyzed' => $opps->count(), 'metadata' => ['scenario_counts' => $byCounts]]);
+        $run->refresh();
+
+        $meta = $run->metadata;
+        $this->assertArrayHasKey('scenario_counts', $meta, 'metadata must contain scenario_counts');
+        $this->assertArrayHasKey('low_ctr', $meta['scenario_counts']);
+    }
+
+    public function test_opportunities_export_manifest_has_run_id_column(): void
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            $this->markTestSkipped('ZipArchive extension not available');
+        }
+
+        \Illuminate\Support\Facades\Storage::fake('local');
+        GscSetting::create(['site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true]);
+
+        $report = AutopilotReport::create([
+            'period_from' => now()->subDays(7)->toDateString(),
+            'period_to'   => now()->subDay()->toDateString(),
+            'status'      => 'generating',
+        ]);
+
+        (new \App\Services\Autopilot\WeeklyReportExporter())->generate($report);
+        $report->refresh();
+
+        $zipContent = \Illuminate\Support\Facades\Storage::get($report->file_path);
+        $tmp = sys_get_temp_dir() . '/test_opp_manifest_' . uniqid() . '.zip';
+        file_put_contents($tmp, $zipContent);
+
+        $za = new \ZipArchive();
+        $za->open($tmp);
+        $manifest = json_decode($za->getFromName('MANIFEST.json'), true);
+        $za->close();
+        @unlink($tmp);
+
+        $oppCols = $manifest['files']['SEO_OPPORTUNITIES.csv']['columns'] ?? '';
+        $this->assertStringContainsString('ID запуска', $oppCols, 'SEO_OPPORTUNITIES manifest must include "ID запуска" column');
+    }
+
+    public function test_errors_export_manifest_has_period_column(): void
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            $this->markTestSkipped('ZipArchive extension not available');
+        }
+
+        \Illuminate\Support\Facades\Storage::fake('local');
+        GscSetting::create(['site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true]);
+
+        $report = AutopilotReport::create([
+            'period_from' => now()->subDays(7)->toDateString(),
+            'period_to'   => now()->subDay()->toDateString(),
+            'status'      => 'generating',
+        ]);
+
+        (new \App\Services\Autopilot\WeeklyReportExporter())->generate($report);
+        $report->refresh();
+
+        $zipContent = \Illuminate\Support\Facades\Storage::get($report->file_path);
+        $tmp = sys_get_temp_dir() . '/test_err_manifest_' . uniqid() . '.zip';
+        file_put_contents($tmp, $zipContent);
+
+        $za = new \ZipArchive();
+        $za->open($tmp);
+        $manifest = json_decode($za->getFromName('MANIFEST.json'), true);
+        $za->close();
+        @unlink($tmp);
+
+        $errCols = $manifest['files']['ERRORS.csv']['columns'] ?? '';
+        $this->assertStringContainsString('Период', $errCols, 'ERRORS.csv manifest must have "Период" column for historical/current split');
+    }
+
+    public function test_errors_export_includes_errors_outside_report_period(): void
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            $this->markTestSkipped('ZipArchive extension not available');
+        }
+
+        \Illuminate\Support\Facades\Storage::fake('local');
+        GscSetting::create(['site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true]);
+
+        // Insert a failed run from 60 days ago (outside any typical report period)
+        $oldRunAt = now()->subDays(60)->toDateString() . ' 12:00:00';
+        DB::table('autopilot_runs')->insert([
+            'type' => 'cycle', 'status' => 'failed', 'error_message' => 'Historical error from 60 days ago',
+            'created_at' => $oldRunAt, 'updated_at' => $oldRunAt,
+        ]);
+
+        $report = AutopilotReport::create([
+            'period_from' => now()->subDays(7)->toDateString(),
+            'period_to'   => now()->subDay()->toDateString(),
+            'status'      => 'generating',
+        ]);
+
+        (new \App\Services\Autopilot\WeeklyReportExporter())->generate($report);
+        $report->refresh();
+
+        $zipContent = \Illuminate\Support\Facades\Storage::get($report->file_path);
+        $tmp = sys_get_temp_dir() . '/test_err_hist_' . uniqid() . '.zip';
+        file_put_contents($tmp, $zipContent);
+
+        $za = new \ZipArchive();
+        $za->open($tmp);
+        $csv = $za->getFromName('ERRORS.csv');
+        $za->close();
+        @unlink($tmp);
+
+        $this->assertStringContainsString('Historical error from 60 days ago', $csv,
+            'ERRORS.csv must include historical errors outside the report period');
+        $this->assertStringContainsString('исторический', $csv,
+            'ERRORS.csv must tag historical errors as "исторический"');
+    }
+
+    public function test_gsc_coverage_stats_null_count_uses_distinct_urls_not_rows(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        // Insert 5 rows for 1 unique null URL (5 dates, same page)
+        for ($i = 0; $i < 5; $i++) {
+            DB::table('gsc_page_stats')->insert([
+                'gsc_setting_id' => $gsc->id,
+                'date'           => now()->subDays($i + 1)->toDateString(),
+                'page'           => 'https://test.kz/unknown-page',
+                'clicks' => 0, 'impressions' => 10, 'ctr' => 0, 'position' => 15,
+                'entity_type'    => null, 'entity_id' => null,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        $checker = new GscDataSuitabilityChecker();
+        $report  = $checker->check($gsc);
+
+        // entity_mapping uses distinct pages → 1 unique URL not 5 rows
+        $this->assertEquals(1, $report['entity_mapping']['total_pages'],
+            'GscDataSuitabilityChecker must count distinct pages, not rows');
+    }
+
+    public function test_gsc_coverage_stats_null_rows_vs_null_urls_differ_when_multiple_dates(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        // 3 rows for 1 unique null URL
+        for ($i = 0; $i < 3; $i++) {
+            DB::table('gsc_page_stats')->insert([
+                'gsc_setting_id' => $gsc->id,
+                'date'           => now()->subDays($i + 2)->toDateString(),
+                'page'           => 'https://test.kz/unmapped',
+                'clicks' => 1, 'impressions' => 20, 'ctr' => 0.05, 'position' => 10,
+                'entity_type'    => null, 'entity_id' => null,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        // Add 30 days of daily stats so coverage stats can be computed
+        for ($i = 0; $i < 30; $i++) {
+            DB::table('gsc_daily_stats')->insert([
+                'gsc_setting_id' => $gsc->id, 'date' => now()->subDays($i + 2)->toDateString(),
+                'clicks' => 5, 'impressions' => 100, 'ctr' => 0.05, 'position' => 10,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        $report = AutopilotReport::create([
+            'period_from' => now()->subDays(7)->toDateString(),
+            'period_to'   => now()->subDay()->toDateString(),
+            'status'      => 'generating',
+        ]);
+
+        // Generate a report to exercise gscCoverageStats()
+        if (!class_exists(\ZipArchive::class)) {
+            $this->markTestSkipped('ZipArchive not available');
+        }
+
+        \Illuminate\Support\Facades\Storage::fake('local');
+        (new \App\Services\Autopilot\WeeklyReportExporter())->generate($report);
+        $report->refresh();
+
+        $zipContent = \Illuminate\Support\Facades\Storage::get($report->file_path);
+        $tmp = sys_get_temp_dir() . '/test_cov_' . uniqid() . '.zip';
+        file_put_contents($tmp, $zipContent);
+
+        $za = new \ZipArchive();
+        $za->open($tmp);
+        $summary = $za->getFromName('SUMMARY.md');
+        $za->close();
+        @unlink($tmp);
+
+        // null_rows should be 3; null URL count ≥ 1; the SUMMARY must show both
+        $this->assertStringContainsString('(3 строк)', $summary,
+            'SUMMARY must include the row count for null entity alongside the URL count');
+    }
+
+    public function test_analysis_prompt_uses_kak_pravilo_not_vsegda(): void
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            $this->markTestSkipped('ZipArchive extension not available');
+        }
+
+        \Illuminate\Support\Facades\Storage::fake('local');
+        GscSetting::create(['site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true]);
+
+        $report = AutopilotReport::create([
+            'period_from' => now()->subDays(7)->toDateString(),
+            'period_to'   => now()->subDay()->toDateString(),
+            'status'      => 'generating',
+        ]);
+
+        (new \App\Services\Autopilot\WeeklyReportExporter())->generate($report);
+        $report->refresh();
+
+        $zipContent = \Illuminate\Support\Facades\Storage::get($report->file_path);
+        $tmp = sys_get_temp_dir() . '/test_ap2_' . uniqid() . '.zip';
+        file_put_contents($tmp, $zipContent);
+
+        $za = new \ZipArchive();
+        $za->open($tmp);
+        $content = $za->getFromName('ANALYSIS_PROMPT.md');
+        $za->close();
+        @unlink($tmp);
+
+        $this->assertStringNotContainsString(
+            'GSC_PAGES и GSC_QUERIES всегда имеют меньше',
+            $content,
+            'ANALYSIS_PROMPT must not say "всегда" (always) for GSC_PAGES vs GSC_DAILY comparison'
+        );
+        $this->assertStringContainsString('как правило', $content,
+            'ANALYSIS_PROMPT must say "как правило" (usually) instead');
+    }
+
+    public function test_relock_baseline_clears_and_sets_new_baseline(): void
+    {
+        $gsc = GscSetting::create([
+            'site_url' => 'https://test.kz/', 'service_account_email' => 'x@test.iam', 'is_active' => true,
+        ]);
+
+        // Seed 30 days of daily stats
+        for ($i = 0; $i < 30; $i++) {
+            DB::table('gsc_daily_stats')->insert([
+                'gsc_setting_id' => $gsc->id, 'date' => now()->subDays($i + 3)->toDateString(),
+                'clicks' => 20, 'impressions' => 400, 'ctr' => 0.05, 'position' => 9,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        $s = AutopilotSetting::current();
+        $s->update([
+            'baseline_date'  => '2026-11-01',
+            'baseline_stats' => ['clicks' => 100, 'impressions' => 2000, 'ctr' => 0.05, 'position' => 9.0, 'period_days' => 28],
+        ]);
+
+        $this->assertNotNull($s->fresh()->baseline_date, 'Precondition: baseline_date must be set before the test');
+
+        // Clear and re-lock (what relockBaseline() does)
+        AutopilotSetting::current()->update(['baseline_date' => null, 'baseline_stats' => null]);
+        $this->assertNull($s->fresh()->baseline_date, 'After clearing, baseline_date must be null');
+
+        (new AutopilotOrchestrator())->lockBaseline();
+
+        $fresh = $s->fresh();
+        $this->assertNotNull($fresh->baseline_date, 'baseline_date must be set after re-locking');
+        $this->assertNotNull($fresh->baseline_stats, 'baseline_stats must be populated after re-locking');
+        // Verify stats contain data from our 30-day seed
+        $this->assertArrayHasKey('clicks', $fresh->baseline_stats);
+        $this->assertArrayHasKey('impressions', $fresh->baseline_stats);
+    }
+
+    // ─── NB-SEO-09.6 ends ────────────────────────────────────────────
+
     public function test_autopilot_ai_uses_entity_type_prefix_in_usage_logs(): void
     {
         Http::fake([

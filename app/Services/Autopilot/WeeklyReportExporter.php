@@ -204,14 +204,14 @@ class WeeklyReportExporter
             "",
             "## Накопленные данные GSC",
             "- daily_stats: {$gscCoverage['daily_rows']} строк ({$gscCoverage['daily_range']})",
-            "- page_stats: {$gscCoverage['page_rows']} строк, {$gscCoverage['page_urls']} URL",
+            "- page_stats: {$gscCoverage['page_rows']} строк, {$gscCoverage['page_urls']} уникальных URL",
             "- query_stats: {$gscCoverage['query_rows']} строк, {$gscCoverage['query_terms']} запросов",
             "- page_query_stats: {$gscCoverage['pq_rows']} строк",
-            "- Сопоставление URL (entity): {$gscCoverage['entity_mapping_pct']}%",
+            "- Сопоставление URL (entity): {$gscCoverage['entity_mapping_pct']}% (всё время), {$gscCoverage['recent_mapping_pct']}% (последние 28 дней)",
             "  - product: {$gscCoverage['mapped_product']} URL",
             "  - category: {$gscCoverage['mapped_category']} URL",
             "  - page/manual: {$gscCoverage['mapped_page']} URL",
-            "  - null (несопоставлено): {$gscCoverage['mapped_null']} URL",
+            "  - null (несопоставлено): {$gscCoverage['mapped_null']} URL ({$gscCoverage['null_rows']} строк)",
             "",
             "## Мониторинг эффективности",
             "- Всего на контроле: {$monitoring['total']}",
@@ -277,9 +277,9 @@ class WeeklyReportExporter
 
 - Проверьте полноту временного ряда: есть ли пробелы в GSC_DAILY?
 - Сравните суммарные клики/показы GSC_DAILY vs GSC_PAGES vs GSC_QUERIES. Объясните расхождения.
-  Примечание: GSC_PAGES и GSC_QUERIES всегда имеют меньше показов, чем GSC_DAILY — это штатное
+  Примечание: GSC_PAGES и GSC_QUERIES как правило имеют меньше показов, чем GSC_DAILY — это штатное
   поведение Google Search Console: данные ниже порога конфиденциальности скрываются на уровне
-  страниц/запросов, но учитываются в агрегате свойства.
+  страниц/запросов, но учитываются в агрегате свойства. Расхождение не означает ошибку.
 - Оцените охват entity_mapping (колонка "Тип" в GSC_PAGES): какой % URL сопоставлен с товарами
   и категориями? Несопоставленные URL не участвуют в автоматической оптимизации.
 - Если GSC_QUERY_PAGE.csv пуст — зафиксируйте как ограничение (Сценарий C "Запросы" недоступен).
@@ -647,12 +647,12 @@ PROMPT;
     private function exportSeoOpportunities(): void
     {
         $rows = DB::table('autopilot_opportunities')
-            ->select(['id', 'entity_type', 'entity_id', 'scenario', 'priority_score', 'status', 'skip_reason', 'impressions_28d', 'clicks_28d', 'avg_position_28d', 'avg_ctr_28d', 'identified_at'])
+            ->select(['id', 'run_id', 'entity_type', 'entity_id', 'scenario', 'priority_score', 'status', 'skip_reason', 'impressions_28d', 'clicks_28d', 'avg_position_28d', 'avg_ctr_28d', 'identified_at'])
             ->orderByDesc('identified_at')
             ->lazy();
 
         $this->writeLazyCsv('SEO_OPPORTUNITIES.csv',
-            ['ID', 'Тип', 'ID сущности', 'Сценарий', 'Приоритет', 'Статус', 'Причина пропуска', 'Показы 28д', 'Клики 28д', 'Позиция', 'CTR', 'Дата'],
+            ['ID', 'ID запуска', 'Тип', 'ID сущности', 'Сценарий', 'Приоритет', 'Статус', 'Причина пропуска', 'Показы 28д', 'Клики 28д', 'Позиция', 'CTR', 'Дата'],
             $rows, 'full_history');
     }
 
@@ -688,34 +688,46 @@ PROMPT;
 
     private function exportErrorsStr(): string
     {
+        // Include full history (not period-scoped) so the analyst can distinguish
+        // historical vs current errors. 'Период' column = 'текущий' or 'исторический'.
+        $periodEnd = $this->periodTo->copy()->endOfDay();
+
         $runs = DB::table('autopilot_runs')
             ->where('status', 'failed')
-            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->copy()->endOfDay()])
+            ->orderByDesc('created_at')
             ->get(['type', 'error_message', 'created_at'])
             ->toArray();
 
         $opts = DB::table('autopilot_optimizations')
             ->where('status', 'rejected')
-            ->whereBetween('created_at', [$this->periodFrom, $this->periodTo->copy()->endOfDay()])
+            ->orderByDesc('created_at')
             ->get(['entity_type', 'entity_id', 'rejection_reason', 'created_at'])
             ->toArray();
 
         $mapped = array_merge(
-            array_map(fn ($r) => (object)[
-                'source'  => 'цикл:' . ($r->type ?? ''),
-                'entity'  => '',
-                'message' => $r->error_message,
-                'date'    => $r->created_at,
-            ], $runs),
-            array_map(fn ($o) => (object)[
-                'source'  => 'оптимизация',
-                'entity'  => "{$o->entity_type}:{$o->entity_id}",
-                'message' => $o->rejection_reason,
-                'date'    => $o->created_at,
-            ], $opts)
+            array_map(function ($r) use ($periodEnd) {
+                $inPeriod = Carbon::parse($r->created_at)->between($this->periodFrom, $periodEnd);
+                return (object)[
+                    'period'  => $inPeriod ? 'текущий' : 'исторический',
+                    'source'  => 'цикл:' . ($r->type ?? ''),
+                    'entity'  => '',
+                    'message' => $r->error_message,
+                    'date'    => $r->created_at,
+                ];
+            }, $runs),
+            array_map(function ($o) use ($periodEnd) {
+                $inPeriod = Carbon::parse($o->created_at)->between($this->periodFrom, $periodEnd);
+                return (object)[
+                    'period'  => $inPeriod ? 'текущий' : 'исторический',
+                    'source'  => 'оптимизация',
+                    'entity'  => "{$o->entity_type}:{$o->entity_id}",
+                    'message' => $o->rejection_reason,
+                    'date'    => $o->created_at,
+                ];
+            }, $opts)
         );
 
-        return $this->toCsv(['Источник', 'Сущность', 'Сообщение', 'Дата'], $mapped, 'ERRORS.csv');
+        return $this->toCsv(['Период', 'Источник', 'Сущность', 'Сообщение', 'Дата'], $mapped, 'ERRORS.csv');
     }
 
     // ─── Manifest ─────────────────────────────────────────────────────
@@ -739,10 +751,10 @@ PROMPT;
             'SEO_REVISIONS.csv'   => 'Тип;ID;Поле;Старое значение;Новое значение;Изменил;Источник;AI модель;Статус;Дата',
             'SEO_PAGES.csv'       => 'Страница;SEO Title;Meta Description;H1;Обновлено',
             'SEO_BATCHES.csv'     => 'ID;Описание;Тип;Статус;Всего;Успех;Ошибок;Стоимость;Дата',
-            'SEO_OPPORTUNITIES.csv'=> 'ID;Тип;ID сущности;Сценарий;Приоритет;Статус;Причина пропуска;Показы 28д;Клики 28д;Позиция;CTR;Дата',
+            'SEO_OPPORTUNITIES.csv'=> 'ID;ID запуска;Тип;ID сущности;Сценарий;Приоритет;Статус;Причина пропуска;Показы 28д;Клики 28д;Позиция;CTR;Дата',
             'SEO_MONITORING.csv'  => 'ID;Тип;ID сущности;Статус;Базовые клики;Базовые показы;Базовая позиция;cp7 клики;cp14 клики;cp28 клики;cp56 клики;Опубликовано;Обновлено;Создано',
             'AI_USAGE.csv'        => 'Тип сущности;ID;Модель;Вход. токены;Исх. токены;Стоимость;Версия промпта;Длительность ms;Дата',
-            'ERRORS.csv'          => 'Источник;Сущность;Сообщение;Дата',
+            'ERRORS.csv'          => 'Период;Источник;Сущность;Сообщение;Дата',
         ];
 
         // Determine notes for incomplete datasets
@@ -924,7 +936,8 @@ PROMPT;
             'pq_rows' => 0,
             'entity_mapping_pct' => 0,
             'mapped_product' => 0, 'mapped_category' => 0,
-            'mapped_page' => 0, 'mapped_null' => 0,
+            'mapped_page' => 0, 'mapped_null' => 0, 'null_rows' => 0,
+            'recent_mapping_pct' => 0,
         ];
 
         if (!$gscId) return $defaults;
@@ -959,7 +972,7 @@ PROMPT;
                 ->where('gsc_setting_id', $gscId)
                 ->count();
 
-            // Entity mapping breakdown
+            // Entity mapping breakdown by unique URLs (not rows)
             $mapping = DB::table('gsc_page_stats')
                 ->where('gsc_setting_id', $gscId)
                 ->selectRaw('entity_type, COUNT(DISTINCT page) as cnt')
@@ -970,10 +983,34 @@ PROMPT;
             $mappedProduct  = (int) ($mapping['product'] ?? 0);
             $mappedCategory = (int) ($mapping['category'] ?? 0);
             $mappedPage     = (int) ($mapping['page'] ?? 0) + (int) ($mapping['manual_category'] ?? 0);
+            // NULL entity_type: pluck key may be '' (PHP null→string cast) or null
             $mappedNull     = (int) ($mapping[''] ?? 0) + (int) ($mapping[null] ?? 0);
+
+            // Row count for null entity_type (shows how many rows, not just unique URLs)
+            $nullRowCount = (int) DB::table('gsc_page_stats')
+                ->where('gsc_setting_id', $gscId)
+                ->whereNull('entity_type')
+                ->count();
 
             $totalUrls = $pageUrls ?: 1;
             $pct = round(($mappedProduct + $mappedCategory) / $totalUrls * 100, 1);
+
+            // Recent 28-day mapping (data quality for the analysis window)
+            $recentFrom = Carbon::now()->subDays(28)->toDateString();
+            $recentMapping = DB::table('gsc_page_stats')
+                ->where('gsc_setting_id', $gscId)
+                ->where('date', '>=', $recentFrom)
+                ->selectRaw('entity_type, COUNT(DISTINCT page) as cnt')
+                ->groupBy('entity_type')
+                ->pluck('cnt', 'entity_type')
+                ->toArray();
+            $recentTotal = (int) DB::table('gsc_page_stats')
+                ->where('gsc_setting_id', $gscId)
+                ->where('date', '>=', $recentFrom)
+                ->distinct('page')
+                ->count('page');
+            $recentMapped = (int) ($recentMapping['product'] ?? 0) + (int) ($recentMapping['category'] ?? 0);
+            $recentPct    = $recentTotal > 0 ? round($recentMapped / $recentTotal * 100, 1) : 0.0;
 
             $range = ($daily?->min_d && $daily?->max_d)
                 ? "{$daily->min_d} — {$daily->max_d}"
@@ -992,6 +1029,8 @@ PROMPT;
                 'mapped_category'      => $mappedCategory,
                 'mapped_page'          => $mappedPage,
                 'mapped_null'          => $mappedNull,
+                'null_rows'            => $nullRowCount,
+                'recent_mapping_pct'   => $recentPct,
             ];
         } catch (\Throwable $e) {
             Log::warning('WeeklyReportExporter: gscCoverageStats failed', ['e' => $e->getMessage()]);

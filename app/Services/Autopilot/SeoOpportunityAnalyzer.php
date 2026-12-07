@@ -92,6 +92,11 @@ class SeoOpportunityAnalyzer
             'top_queries'     => array_slice($queries, 0, 10),
             'data_period_from'=> $dateFrom->toDateString(),
             'data_period_to'  => $dateTo->toDateString(),
+            // Explicit status so the returned in-memory model reflects the DB default.
+            // Without this, AutopilotOpportunity::create() returns a model with status=null
+            // even though the DB column defaults to 'pending' — causing filter(status==='pending')
+            // to return 0 in dryRun().
+            'status'          => 'pending',
         ];
 
         // Scenario E: Successful pages — protect, do not optimize
