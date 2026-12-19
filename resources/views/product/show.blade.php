@@ -94,7 +94,7 @@
             '@type'    => 'ListItem',
             'position' => $pos++,
             'name'     => $crumb->name,
-            'item'     => $siteUrl . '/catalog/' . $crumb->url_slug,
+            'item'     => $siteUrl . (isset($product->article) ? '/category/' : '/catalog/') . $crumb->url_slug,
         ];
     }
     $bcItems[] = ['@type' => 'ListItem', 'position' => $pos, 'name' => $product->name, 'item' => $canonicalUrl];
@@ -105,9 +105,12 @@
         'itemListElement' => $bcItems,
     ];
 
-    $jsonLdOutput = json_encode([$productSchema, $breadcrumbSchema], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    $jsonLdOutput = json_encode([$productSchema, $breadcrumbSchema], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG);
 @endphp
 
+@if(!empty($product->pilot))
+@section('meta_robots')<meta name="robots" content="noindex,nofollow">@endsection
+@endif
 @section('title', $seoTitle)
 @section('meta_description', $metaDescription)
 
@@ -145,7 +148,7 @@
         @if(!empty($kaspiCrumbs))
             @foreach($kaspiCrumbs as $crumb)
                 <span class="nb-sep" aria-hidden="true">›</span>
-                <a href="{{ !empty($crumb->url_slug) ? route('catalog.show', ['slug' => $crumb->url_slug]) : route('catalog.index', ['category' => $crumb->id]) }}">{{ $crumb->name }}</a>
+                <a href="{{ !empty($crumb->url_slug) ? route(isset($product->article) ? 'manual-category.show' : 'catalog.show', ['slug' => $crumb->url_slug]) : route('catalog.index', ['category' => $crumb->id]) }}">{{ $crumb->name }}</a>
             @endforeach
         @elseif(!empty($product->category_name))
             <span class="nb-sep" aria-hidden="true">›</span>
@@ -197,7 +200,7 @@
             <h1 class="nb-pdp__title">{{ $seoH1 }}</h1>
 
             <div class="nb-pdp__meta">
-                <span>Арт.: <b>{{ $product->sku }}</b></span>
+                <span>Арт.: <b>{{ $product->article ?? $product->sku }}</b></span>
             </div>
 
             @if($stockLabel)

@@ -120,8 +120,11 @@
 </section>
 
 {{-- ════════════════════ MARKETING CATEGORY TILES ════════════════════════════ --}}
-@if($tiles->isNotEmpty())
+@if($tiles->isNotEmpty() || !empty($supplierRoot))
 <nav class="nb-tiles" aria-label="Категории товаров">
+    @if(!empty($supplierRoot))
+        <a class="nb-tile" href="{{ route('manual-category.show', $supplierRoot->slug) }}"><div class="nb-tile__foot"><span class="nb-tile__label">{{ $supplierRoot->name }}</span></div></a>
+    @endif
     @foreach($tiles as $tile)
         @php $tileUrl = $tile->resolveUrl(); @endphp
         @if($tileUrl)

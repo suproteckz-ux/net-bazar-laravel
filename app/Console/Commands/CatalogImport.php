@@ -348,7 +348,7 @@ class CatalogImport extends Command
 
             $protectedSkus = DB::table('products')
                 ->where(function ($q) {
-                    $q->where('source', 'manual')->orWhere('exclude_from_feed_sync', 1);
+                    $q->whereIn('source', ['manual', 'io'])->orWhere('exclude_from_feed_sync', 1);
                 })
                 ->pluck('sku')
                 ->flip()
@@ -430,7 +430,7 @@ class CatalogImport extends Command
                     ->whereNotIn('sku', function ($q) {
                         $q->select('sku')->from('products')
                           ->where(function ($q2) {
-                              $q2->where('source', 'manual')->orWhere('exclude_from_feed_sync', 1);
+                              $q2->whereIn('source', ['manual', 'io'])->orWhere('exclude_from_feed_sync', 1);
                           });
                     })
                     ->update([
@@ -449,7 +449,7 @@ class CatalogImport extends Command
                     ->whereNotIn('sku', function ($q) {
                         $q->select('sku')->from('products')
                           ->where(function ($q2) {
-                              $q2->where('source', 'manual')->orWhere('exclude_from_feed_sync', 1);
+                              $q2->whereIn('source', ['manual', 'io'])->orWhere('exclude_from_feed_sync', 1);
                           });
                     })
                     ->select('sku');

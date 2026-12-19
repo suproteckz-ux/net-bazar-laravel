@@ -23,6 +23,7 @@ class ManualCategoryController extends Controller
         $q = substr(trim(request()->query('q', '')), 0, 200);
 
         $flatCategories  = $this->tree->getPublicCategories();
+        $category->pilot = DB::table('supplier_categories')->where('manual_category_id',$category->id)->where('indexable',false)->exists();
         $categoryTree    = $this->tree->buildUnifiedTree();
         $activeBranchIds = $this->tree->getUnifiedActivePath((string) $category->id, 'manual', $flatCategories);
         $selectedCategory = null;
@@ -30,11 +31,12 @@ class ManualCategoryController extends Controller
 
         $query = DB::table('products as p')
             ->join('product_manual_categories as pmc', 'pmc.sku', '=', 'p.sku')
+            ->leftJoin('supplier_products as sp', 'sp.sku', '=', 'p.sku')
             ->leftJoin('kaspi_content as kc', 'kc.sku', '=', 'p.sku')
             ->where('pmc.manual_category_id', $category->id)
             ->where('p.present', 1)
             ->select(
-                'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
+                'sp.article', 'p.quantity', 'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
                 'p.source_photos_json', 'p.editorial_photos_json',
                 'kc.photos_json as kaspi_photos_json',
                 'kc.manual_photos_json'
@@ -44,7 +46,10 @@ class ManualCategoryController extends Controller
             $query->where(function ($w) use ($q) {
                 $w->where('p.sku', $q)
                   ->orWhere('p.name', 'like', '%' . $q . '%')
-                  ->orWhere('p.brand', 'like', '%' . $q . '%');
+                  ->orWhere('p.brand', 'like', '%' . $q . '%')
+                  ->orWhere('sp.article', 'like', '%'.$q.'%');
+                $normalized = \App\Services\SupplierImport::normalize($q);
+                if ($normalized !== '') $w->orWhere('sp.normalized_article','like','%'.$normalized.'%');
             });
         }
 

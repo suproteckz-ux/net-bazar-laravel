@@ -18,7 +18,7 @@ class KaspiEnrichmentController extends Controller
     public function candidates(): JsonResponse
     {
         $candidates = DB::table('kaspi_lookup as k')
-            ->join('products as p', 'p.sku', '=', 'k.sku')
+            ->join('products as p', 'p.sku', '=', 'k.sku')->where('p.source','!=','io')
             ->leftJoin('kaspi_content as e', function ($join) {
                 $join->on('e.sku', '=', 'k.sku')->on('e.url', '=', 'k.url');
             })
@@ -60,7 +60,7 @@ class KaspiEnrichmentController extends Controller
 
     public function widgetCandidates(): JsonResponse
     {
-        $candidates = DB::table('products as p')
+        $candidates = DB::table('products as p')->where('p.source','!=','io')
             ->join('kaspi_work_queue as q', 'q.sku', '=', 'p.sku')
             ->where('q.widget_pending', 1)
             ->orderBy('p.sku')
@@ -88,6 +88,7 @@ class KaspiEnrichmentController extends Controller
             return response()->json(['error' => 'Unprocessable Entity'], 422);
         }
 
+        if(is_string($p['sku']) && DB::table('products')->where('sku',$p['sku'])->where('source','io')->exists()) return response()->json(['error'=>'Wrong source'],409);
         // ConvertEmptyStringsToNull global middleware converts '' to null for JSON requests;
         // normalize 'detail' back to empty string so is_string() check below passes.
         $p['detail'] = $p['detail'] ?? '';
@@ -195,6 +196,7 @@ class KaspiEnrichmentController extends Controller
             throw new \InvalidArgumentException('Exact string SKU required');
         }
 
+        if(DB::table('products')->where('sku',$sku)->where('source','io')->exists()) throw new \InvalidArgumentException('Wrong source');
         $url = $payload['url'] ?? null;
         $this->validateKaspiProductUrl($url);
 

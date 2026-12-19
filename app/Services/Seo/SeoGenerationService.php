@@ -44,11 +44,12 @@ class SeoGenerationService
 
         $product = DB::table('products as p')
             ->leftJoin('kaspi_content as kc', 'kc.sku', '=', 'p.sku')
+            ->leftJoin('supplier_products as sp','sp.sku','=','p.sku')
             ->where('p.sku', $sku)
             ->select(
                 'p.sku', 'p.name', 'p.brand', 'p.editorial_description',
-                'kc.description as kaspi_description',
-                'kc.attributes_json',
+                DB::raw('COALESCE(sp.description,kc.description) as kaspi_description'),
+                DB::raw('COALESCE(sp.attributes,kc.attributes_json) as attributes_json'),
             )
             ->first();
 

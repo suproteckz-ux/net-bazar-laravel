@@ -104,7 +104,7 @@ class SitemapController extends Controller
         $xml = Cache::remember($this->cacheKey('manual-categories'), self::CACHE_TTL, function () {
             $base = $this->base();
 
-            $rows = ManualCategory::where('is_active', true)
+            $rows = ManualCategory::where('is_active', true)->whereNotIn('id',DB::table('supplier_categories')->select('manual_category_id')->where('indexable',false))
                 ->orderBy('slug')
                 ->select(['slug', 'updated_at'])
                 ->get();
@@ -145,7 +145,7 @@ class SitemapController extends Controller
                     $join->on('pso.sku', '=', 'p.sku')
                          ->where('pso.status', '=', 'published');
                 })
-                ->where('p.present', 1)
+                ->where('p.present', 1)->whereNotIn('p.sku',DB::table('supplier_products')->select('sku')->where('indexable',false))
                 ->whereNotNull('p.url_slug')
                 ->orderBy('p.sku')
                 ->select(['p.url_slug', 'pso.approved_at as page_lastmod'])
@@ -193,7 +193,7 @@ class SitemapController extends Controller
         $prefix = 'sitemap.' . $host . ':';
 
         // Compute current chunk count to know how many keys to clear.
-        $count  = DB::table('products')->where('present', 1)->whereNotNull('url_slug')->count();
+        $count  = DB::table('products')->where('present', 1)->whereNotIn('sku',DB::table('supplier_products')->select('sku')->where('indexable',false))->whereNotNull('url_slug')->count();
         $chunks = max(1, (int) ceil($count / self::PRODUCTS_PER_FILE));
 
         Cache::forget($prefix . 'index');
@@ -228,7 +228,7 @@ class SitemapController extends Controller
     private function productChunks(): int
     {
         $count = DB::table('products')
-            ->where('present', 1)
+            ->where('present', 1)->whereNotIn('sku',DB::table('supplier_products')->select('sku')->where('indexable',false))
             ->whereNotNull('url_slug')
             ->count();
         return max(1, (int) ceil($count / self::PRODUCTS_PER_FILE));
