@@ -186,6 +186,29 @@ class SupplierImportTest extends TestCase
         foreach (['candidates', 'widget-candidates'] as $method) {
             $this->getJson('/api/kaspi/'.$method)->assertOk()->assertDontSee('IO-');
         }
-        $this->assertFalse(DB::table('kaspi_work_queue')->where('sku','like','IO-%')->exists());
+        $this->assertFalse(DB::table('kaspi_work_queue')->where('sku', 'like', 'IO-%')->exists());
+    }
+
+    public function test_temporary_pilot_is_scoped_and_revocable(): void
+    {
+        config(['suppliers.io.mode' => 'off', 'suppliers.io.token' => '']);
+        $previous = storage_path();
+        $this->app->useStoragePath($previous.'/framework/testing/io-'.Str::uuid());
+        try {
+            $token = bin2hex(random_bytes(32));
+            $this->artisan('io:pilot', ['mode' => 'full'])->assertFailed();
+            $this->artisan('io:pilot', ['mode' => 'validate', 'verifier' => hash('sha256', $token)])->assertSuccessful();
+            $this->getJson($this->api.'state')->assertForbidden();
+            $this->withToken($token)->getJson($this->api.'state')->assertOk();
+            $this->putJson($this->api.'categories', $this->body() + ['categories' => $this->pilot()])->assertForbidden();
+            $this->artisan('io:pilot', ['mode' => 'pilot'])->assertSuccessful();
+            $this->putJson($this->api.'categories', $this->body() + ['categories' => $this->cats])->assertForbidden();
+            $this->putJson($this->api.'categories', $this->body() + ['categories' => $this->pilot()])->assertOk();
+            $this->assertSame('off', config('suppliers.io.mode'));
+            $this->artisan('io:pilot', ['mode' => 'off'])->assertSuccessful();
+            $this->getJson($this->api.'state')->assertNotFound();
+        } finally {
+            $this->app->useStoragePath($previous);
+        }
     }
 }
