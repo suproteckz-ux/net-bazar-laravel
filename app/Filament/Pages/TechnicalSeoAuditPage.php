@@ -76,12 +76,43 @@ class TechnicalSeoAuditPage extends Page
         ]);
     }
 
+    private function themeStyles(): string
+    {
+        return '<style>
+.nb-audit-card{border-radius:8px;padding:12px 20px;min-width:120px;}
+.nb-audit-card{background:#f9fafb;border:1px solid #e5e7eb;}
+html.dark .nb-audit-card{background:#1f2937;border:none;}
+.nb-audit-label{font-size:11px;}
+.nb-audit-label{color:#6b7280;}
+html.dark .nb-audit-label{color:#9ca3af;}
+.nb-audit-meta{font-size:12px;margin-top:4px;}
+.nb-audit-meta{color:#6b7280;}
+html.dark .nb-audit-meta{color:#9ca3af;}
+.nb-audit-th{text-align:left;padding:8px;font-size:12px;}
+.nb-audit-th{color:#6b7280;}
+html.dark .nb-audit-th{color:#9ca3af;}
+.nb-audit-tr{border-bottom:1px solid #f3f4f6;}
+html.dark .nb-audit-tr{border-bottom-color:#374151;}
+.nb-audit-id{padding:8px;font-size:13px;font-family:monospace;}
+.nb-audit-id{color:#374151;}
+html.dark .nb-audit-id{color:#d1d5db;}
+.nb-audit-msg{padding:8px;font-size:13px;}
+.nb-audit-msg{color:#111827;}
+html.dark .nb-audit-msg{color:#e5e7eb;}
+.nb-audit-url{color:#2563eb;}
+html.dark .nb-audit-url{color:#60a5fa;}
+.nb-audit-muted{color:#6b7280;}
+html.dark .nb-audit-muted{color:#9ca3af;}
+</style>';
+    }
+
     private function renderAuditSummary(?TechnicalSeoAudit $audit): HtmlString
     {
         if (!$audit) {
             return new HtmlString(
-                '<div style="padding:16px;background:#1f2937;border-radius:8px;">'
-                . '<p style="color:#9ca3af;">Аудит ещё не запускался. Нажмите «Запустить аудит».</p>'
+                $this->themeStyles()
+                . '<div class="nb-audit-card" style="padding:16px;">'
+                . '<p class="nb-audit-meta">Аудит ещё не запускался. Нажмите «Запустить аудит».</p>'
                 . '</div>'
             );
         }
@@ -98,23 +129,24 @@ class TechnicalSeoAuditPage extends Page
             'completed' => '#22c55e',
             'failed'    => '#ef4444',
             'running'   => '#3b82f6',
-            default     => '#9ca3af',
+            default     => '#6b7280',
         };
 
-        $html = '<div style="display:flex;gap:16px;flex-wrap:wrap;padding:8px 0;">';
+        $html = $this->themeStyles()
+            . '<div style="display:flex;gap:16px;flex-wrap:wrap;padding:8px 0;">';
         foreach ([
             ['Проверено', $total, '#6b7280'],
             ['Пройдено', $passed, '#22c55e'],
             ['Предупреждений', $warned, '#f59e0b'],
             ['Ошибок', $failed, '#ef4444'],
         ] as [$label, $val, $color]) {
-            $html .= '<div style="background:#1f2937;border-radius:8px;padding:12px 20px;min-width:120px;">'
-                . '<div style="font-size:11px;color:#9ca3af;">' . e($label) . '</div>'
+            $html .= '<div class="nb-audit-card">'
+                . '<div class="nb-audit-label">' . e($label) . '</div>'
                 . '<div style="font-size:28px;font-weight:700;color:' . $color . ';">' . e($val) . '</div>'
                 . '</div>';
         }
         $html .= '</div>';
-        $html .= '<p style="font-size:12px;color:#9ca3af;margin-top:4px;">'
+        $html .= '<p class="nb-audit-meta">'
             . 'Статус: <span style="color:' . $statusColor . ';">' . e($status) . '</span> · '
             . e($dt . $auto) . '</p>';
 
@@ -128,41 +160,38 @@ class TechnicalSeoAuditPage extends Page
     private function renderAuditResults(?TechnicalSeoAudit $audit): HtmlString
     {
         if (!$audit || empty($audit->results)) {
-            return new HtmlString('<span style="color:#9ca3af;font-size:13px;">Нет данных.</span>');
+            return new HtmlString($this->themeStyles() . '<span class="nb-audit-muted" style="font-size:13px;">Нет данных.</span>');
         }
 
-        $icons = ['pass' => '✓', 'warn' => '⚠', 'fail' => '✗'];
+        $icons  = ['pass' => '✓', 'warn' => '⚠', 'fail' => '✗'];
         $colors = ['pass' => '#22c55e', 'warn' => '#f59e0b', 'fail' => '#ef4444'];
 
         $rows = '';
         foreach ($audit->results as $check) {
             $status = $check['status'] ?? 'warn';
             $icon   = $icons[$status]  ?? '?';
-            $color  = $colors[$status] ?? '#9ca3af';
+            $color  = $colors[$status] ?? '#6b7280';
             $url    = $check['url'] ?? '';
-            $rows  .= '<tr style="border-bottom:1px solid #374151;">'
+            $rows  .= '<tr class="nb-audit-tr">'
                 . '<td style="padding:8px;color:' . $color . ';font-weight:600;white-space:nowrap;">'
                 .   $icon . ' ' . strtoupper($status)
                 . '</td>'
-                . '<td style="padding:8px;font-size:13px;font-family:monospace;color:#d1d5db;">'
-                .   e($check['id'] ?? '')
-                . '</td>'
-                . '<td style="padding:8px;font-size:13px;color:#e5e7eb;">'
-                .   e($check['message'] ?? '')
-                . '</td>'
-                . '<td style="padding:8px;font-size:11px;color:#6b7280;">'
-                .   ($url ? '<a href="' . e($url) . '" target="_blank" style="color:#60a5fa;">' . e(parse_url($url, PHP_URL_PATH) ?: $url) . '</a>' : '')
+                . '<td class="nb-audit-id">' . e($check['id'] ?? '') . '</td>'
+                . '<td class="nb-audit-msg">' . e($check['message'] ?? '') . '</td>'
+                . '<td style="padding:8px;font-size:11px;">'
+                .   ($url ? '<a href="' . e($url) . '" target="_blank" class="nb-audit-url">' . e(parse_url($url, PHP_URL_PATH) ?: $url) . '</a>' : '')
                 . '</td>'
                 . '</tr>';
         }
 
         return new HtmlString(
-            '<table style="width:100%;border-collapse:collapse;font-size:13px;">'
+            $this->themeStyles()
+            . '<table style="width:100%;border-collapse:collapse;font-size:13px;">'
             . '<thead><tr>'
-            .   '<th style="text-align:left;padding:8px;color:#6b7280;">Статус</th>'
-            .   '<th style="text-align:left;padding:8px;color:#6b7280;">Проверка</th>'
-            .   '<th style="text-align:left;padding:8px;color:#6b7280;">Описание</th>'
-            .   '<th style="text-align:left;padding:8px;color:#6b7280;">URL</th>'
+            .   '<th class="nb-audit-th">Статус</th>'
+            .   '<th class="nb-audit-th">Проверка</th>'
+            .   '<th class="nb-audit-th">Описание</th>'
+            .   '<th class="nb-audit-th">URL</th>'
             . '</tr></thead>'
             . '<tbody>' . $rows . '</tbody>'
             . '</table>'
@@ -174,17 +203,17 @@ class TechnicalSeoAuditPage extends Page
         $audits = TechnicalSeoAudit::orderByDesc('id')->limit(10)->get();
 
         if ($audits->isEmpty()) {
-            return new HtmlString('<span style="color:#9ca3af;font-size:13px;">История пуста.</span>');
+            return new HtmlString($this->themeStyles() . '<span class="nb-audit-muted" style="font-size:13px;">История пуста.</span>');
         }
 
         $rows = '';
         foreach ($audits as $a) {
             $colors = ['completed' => '#22c55e', 'failed' => '#ef4444', 'running' => '#3b82f6'];
-            $color  = $colors[$a->status] ?? '#9ca3af';
-            $rows  .= '<tr style="border-bottom:1px solid #374151;">'
-                . '<td style="padding:6px 8px;font-size:12px;color:#9ca3af;">' . e($a->id) . '</td>'
+            $color  = $colors[$a->status] ?? '#6b7280';
+            $rows  .= '<tr class="nb-audit-tr">'
+                . '<td style="padding:6px 8px;font-size:12px;" class="nb-audit-muted">' . e($a->id) . '</td>'
                 . '<td style="padding:6px 8px;font-size:12px;color:' . $color . ';">' . e($a->status) . '</td>'
-                . '<td style="padding:6px 8px;font-size:12px;">'
+                . '<td class="nb-audit-msg" style="padding:6px 8px;font-size:12px;">'
                 .   e(($a->completed_at ?? $a->started_at)?->format('d.m.Y H:i') ?? '—')
                 . '</td>'
                 . '<td style="padding:6px 8px;font-size:12px;color:#22c55e;">' . e($a->checks_passed) . '</td>'
@@ -194,14 +223,15 @@ class TechnicalSeoAuditPage extends Page
         }
 
         return new HtmlString(
-            '<table style="width:100%;border-collapse:collapse;">'
+            $this->themeStyles()
+            . '<table style="width:100%;border-collapse:collapse;">'
             . '<thead><tr>'
-            .   '<th style="text-align:left;padding:6px 8px;color:#6b7280;font-size:12px;">#</th>'
-            .   '<th style="text-align:left;padding:6px 8px;color:#6b7280;font-size:12px;">Статус</th>'
-            .   '<th style="text-align:left;padding:6px 8px;color:#6b7280;font-size:12px;">Дата</th>'
-            .   '<th style="text-align:left;padding:6px 8px;color:#6b7280;font-size:12px;">✓</th>'
-            .   '<th style="text-align:left;padding:6px 8px;color:#6b7280;font-size:12px;">⚠</th>'
-            .   '<th style="text-align:left;padding:6px 8px;color:#6b7280;font-size:12px;">✗</th>'
+            .   '<th class="nb-audit-th">#</th>'
+            .   '<th class="nb-audit-th">Статус</th>'
+            .   '<th class="nb-audit-th">Дата</th>'
+            .   '<th class="nb-audit-th">✓</th>'
+            .   '<th class="nb-audit-th">⚠</th>'
+            .   '<th class="nb-audit-th">✗</th>'
             . '</tr></thead>'
             . '<tbody>' . $rows . '</tbody>'
             . '</table>'

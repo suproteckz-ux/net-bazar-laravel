@@ -625,7 +625,8 @@ class SeoAutopilot extends Page
             . 'style="background:' . $color . ';border:none;cursor:pointer;margin:4px 4px 4px 0;">'
             . e($label) . '</button>';
 
-        $html = '<div style="display:flex;flex-wrap:wrap;gap:4px;padding:8px 0;">';
+        $html = $this->apThemeStyles()
+            . '<div style="display:flex;flex-wrap:wrap;gap:4px;padding:8px 0;">';
         $html .= $btn('runNow', 'GSC-автопилот', '#3b82f6');
         $html .= $btn('runPrimarySeo', 'Первичное SEO', '#7c3aed');
         $html .= $btn('runNewProductDetection', 'SEO новых товаров', '#0891b2');
@@ -634,11 +635,40 @@ class SeoAutopilot extends Page
         $html .= $btn('submitSitemapToGoogle', 'Отправить в Google', '#dc2626');
         $html .= $btn('dryRun', 'Предварительный анализ', '#6b7280');
         $html .= '</div>'
-            . '<p style="font-size:11px;color:#9ca3af;margin-top:4px;">'
+            . '<p class="nb-ap-muted" style="font-size:11px;margin-top:4px;">'
             . 'Все операции ставятся в очередь. Дублирование предотвращается через uniqueId. '
             . 'Не нажимать несколько раз подряд — повторные нажатия будут проигнорированы очередью.</p>';
 
         return new HtmlString($html);
+    }
+
+    private function apThemeStyles(): string
+    {
+        return '<style>
+.nb-ap-card{border-radius:8px;padding:16px 20px;flex:1;min-width:0;}
+.nb-ap-card{background:#f9fafb;border:1px solid #e5e7eb;}
+html.dark .nb-ap-card{background:#1f2937;border:none;}
+.nb-ap-label{font-size:11px;margin-bottom:4px;}
+.nb-ap-label{color:#6b7280;}
+html.dark .nb-ap-label{color:#9ca3af;}
+.nb-ap-statusbar{border-radius:8px;padding:12px 16px;margin-bottom:12px;font-size:13px;border:1px solid;}
+.nb-ap-statusbar{background:#f9fafb;border-color:#e5e7eb;color:#111827;}
+html.dark .nb-ap-statusbar{background:#111827;border-color:#374151;color:#d1d5db;}
+.nb-ap-th{padding:8px 12px;text-align:left;font-size:11px;text-transform:uppercase;border-bottom-width:1px;}
+.nb-ap-th{color:#6b7280;border-bottom-color:#e5e7eb;}
+html.dark .nb-ap-th{color:#9ca3af;border-bottom-color:#374151;}
+.nb-ap-tr{border-bottom-width:1px;}
+.nb-ap-tr{border-bottom-color:#f3f4f6;}
+html.dark .nb-ap-tr{border-bottom-color:#1f2937;}
+.nb-ap-cell{padding:8px 12px;font-size:12px;}
+.nb-ap-cell{color:#111827;}
+html.dark .nb-ap-cell{color:#e5e7eb;}
+.nb-ap-muted{color:#6b7280;}
+html.dark .nb-ap-muted{color:#9ca3af;}
+.nb-ap-input{border-radius:6px;padding:6px 10px;font-size:13px;border-width:1px;border-style:solid;}
+.nb-ap-input{background:#fff;border-color:#d1d5db;color:#111827;}
+html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
+</style>';
     }
 
     private function renderKpiRow(): HtmlString
@@ -669,13 +699,13 @@ class SeoAutopilot extends Page
 
         $cards = '';
         foreach ($kpis as $k) {
-            $cards .= '<div style="background:#1f2937;border-radius:8px;padding:16px 20px;flex:1;min-width:0;">'
-                . '<div style="font-size:11px;color:#9ca3af;margin-bottom:4px;">' . e($k['label']) . '</div>'
+            $cards .= '<div class="nb-ap-card">'
+                . '<div class="nb-ap-label">' . e($k['label']) . '</div>'
                 . '<div style="font-size:28px;font-weight:700;color:' . $k['color'] . ';">' . e($k['value']) . '</div>'
                 . '</div>';
         }
 
-        return new HtmlString('<div style="display:flex;gap:16px;margin-bottom:8px;">' . $cards . '</div>');
+        return new HtmlString($this->apThemeStyles() . '<div style="display:flex;gap:16px;margin-bottom:8px;">' . $cards . '</div>');
     }
 
     private function renderStatusBar(): HtmlString
@@ -743,16 +773,17 @@ class SeoAutopilot extends Page
             ? '<button wire:click="relockBaseline" style="background:#374151;color:#fbbf24;border:1px solid #78350f;border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;" title="Переопределить базовые данные с текущим периодом GSC">⟳ Базовые данные</button>'
             : '';
 
-        $html = '<div style="background:#111827;border:1px solid #374151;border-radius:8px;padding:12px 16px;margin-bottom:12px;font-size:13px;color:#d1d5db;">'
+        $html = $this->apThemeStyles()
+            . '<div class="nb-ap-statusbar">'
             . '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">'
             . '<span style="font-weight:600;">' . $status . '</span>'
-            . '<span style="color:#9ca3af;">Запуск в ' . e($s->run_time) . ' UTC</span>'
-            . ($baselineInfo ? '<span style="color:#6b7280;font-size:12px;">' . e($baselineInfo) . '</span>' : '')
+            . '<span class="nb-ap-muted">Запуск в ' . e($s->run_time) . ' UTC</span>'
+            . ($baselineInfo ? '<span class="nb-ap-muted" style="font-size:12px;">' . e($baselineInfo) . '</span>' : '')
             . '<button wire:click="runNow" style="background:#1d4ed8;color:white;border:none;border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;" title="Боевой запуск (требует включённый автопилот)">▶ Запустить сейчас</button>'
             . '<button wire:click="dryRun" style="background:#374151;color:#d1d5db;border:1px solid #4b5563;border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;" title="Только анализ — без AI-запросов и публикаций">🔍 Предварительный анализ</button>'
             . $relockBtn
             . '</div>'
-            . '<div style="margin-top:8px;font-size:12px;color:#9ca3af;line-height:1.5;">' . e($runLine) . '</div>'
+            . '<div class="nb-ap-muted" style="margin-top:8px;font-size:12px;line-height:1.5;">' . e($runLine) . '</div>'
             . '</div>';
 
         return new HtmlString($html);
@@ -778,7 +809,7 @@ class SeoAutopilot extends Page
         }
 
         if ($rows->isEmpty()) {
-            return new HtmlString('<p style="color:#9ca3af;padding:16px;">Автопилот ещё не произвёл изменений.</p>');
+            return new HtmlString($this->apThemeStyles() . '<p class="nb-ap-muted" style="padding:16px;">Автопилот ещё не произвёл изменений.</p>');
         }
 
         $scenarioMap = [
@@ -795,7 +826,7 @@ class SeoAutopilot extends Page
             'pending'    => ['bg' => '#374151', 'text' => '#d1d5db', 'label' => 'Ожидание'],
         ];
 
-        $th = fn (string $label) => "<th style='padding:8px 12px;text-align:left;font-size:11px;text-transform:uppercase;color:#9ca3af;border-bottom:1px solid #374151;'>{$label}</th>";
+        $th = fn (string $label) => "<th class='nb-ap-th'>{$label}</th>";
 
         $thead = '<thead><tr>'
             . $th('Дата') . $th('Сущность') . $th('Сценарий') . $th('AI модель') . $th('Статус') . $th('Стоимость')
@@ -808,19 +839,20 @@ class SeoAutopilot extends Page
             $badge = "<span style='background:{$st['bg']};color:{$st['text']};border-radius:4px;padding:2px 7px;font-size:11px;'>{$st['label']}</span>";
             $model = e($row->ai_model) . ($row->ai_model_role === 'quality' ? ' ★' : '');
             $date  = $row->published_at ? substr($row->published_at, 0, 10) : substr($row->created_at, 0, 10);
-            $tbody .= '<tr style="border-bottom:1px solid #1f2937;">'
-                . "<td style='padding:8px 12px;font-size:12px;color:#9ca3af;'>{$date}</td>"
-                . "<td style='padding:8px 12px;font-size:12px;'><span style='color:#e5e7eb;'>" . e(mb_substr($row->entity_name, 0, 40)) . "</span><br><span style='color:#6b7280;font-size:11px;'>{$row->entity_type}:{$row->entity_id}</span></td>"
-                . "<td style='padding:8px 12px;font-size:12px;color:#d1d5db;'>{$sc}</td>"
-                . "<td style='padding:8px 12px;font-size:11px;color:#9ca3af;'>{$model}</td>"
+            $tbody .= '<tr class="nb-ap-tr">'
+                . "<td class='nb-ap-cell nb-ap-muted'>{$date}</td>"
+                . "<td class='nb-ap-cell'>" . e(mb_substr($row->entity_name, 0, 40)) . "<br><span class='nb-ap-muted' style='font-size:11px;'>{$row->entity_type}:{$row->entity_id}</span></td>"
+                . "<td class='nb-ap-cell'>{$sc}</td>"
+                . "<td class='nb-ap-cell nb-ap-muted' style='font-size:11px;'>{$model}</td>"
                 . "<td style='padding:8px 12px;'>{$badge}</td>"
-                . "<td style='padding:8px 12px;font-size:12px;color:#9ca3af;'>\$" . number_format((float) $row->ai_cost_usd, 4) . '</td>'
+                . "<td class='nb-ap-cell nb-ap-muted'>\$" . number_format((float) $row->ai_cost_usd, 4) . '</td>'
                 . '</tr>';
         }
         $tbody .= '</tbody>';
 
         return new HtmlString(
-            '<div style="overflow-x:auto;">'
+            $this->apThemeStyles()
+            . '<div style="overflow-x:auto;">'
             . '<table style="width:100%;border-collapse:collapse;font-family:monospace;">'
             . $thead . $tbody
             . '</table></div>'
@@ -849,7 +881,7 @@ class SeoAutopilot extends Page
         }
 
         if ($rows->isEmpty()) {
-            return new HtmlString('<p style="color:#9ca3af;padding:16px;">Нет страниц на мониторинге.</p>');
+            return new HtmlString($this->apThemeStyles() . '<p class="nb-ap-muted" style="padding:16px;">Нет страниц на мониторинге.</p>');
         }
 
         $statusColors = [
@@ -861,7 +893,7 @@ class SeoAutopilot extends Page
             'interrupted'      => ['bg' => '#374151', 'text' => '#6b7280', 'label' => 'Прервано'],
         ];
 
-        $th = fn ($l) => "<th style='padding:8px 12px;text-align:left;font-size:11px;text-transform:uppercase;color:#9ca3af;border-bottom:1px solid #374151;'>{$l}</th>";
+        $th = fn ($l) => "<th class='nb-ap-th'>{$l}</th>";
 
         $thead = '<thead><tr>'
             . $th('Страница') . $th('Базовые клики') . $th('14 дн.') . $th('28 дн.') . $th('56 дн.') . $th('Статус')
@@ -881,19 +913,20 @@ class SeoAutopilot extends Page
                 return "<span style='color:{$col}'>{$cp} ({$sign}{$pct}%)</span>";
             };
 
-            $tbody .= '<tr style="border-bottom:1px solid #1f2937;">'
-                . "<td style='padding:8px 12px;font-size:12px;'><span style='color:#e5e7eb;'>" . e(mb_substr($row->entity_name, 0, 35)) . "</span></td>"
-                . "<td style='padding:8px 12px;font-size:12px;color:#9ca3af;'>{$row->baseline_clicks}</td>"
-                . "<td style='padding:8px 12px;font-size:12px;'>" . $delta($row->cp14_clicks, $row->baseline_clicks) . "</td>"
-                . "<td style='padding:8px 12px;font-size:12px;'>" . $delta($row->cp28_clicks, $row->baseline_clicks) . "</td>"
-                . "<td style='padding:8px 12px;font-size:12px;'>" . $delta($row->cp56_clicks, $row->baseline_clicks) . "</td>"
+            $tbody .= '<tr class="nb-ap-tr">'
+                . "<td class='nb-ap-cell'>" . e(mb_substr($row->entity_name, 0, 35)) . "</td>"
+                . "<td class='nb-ap-cell nb-ap-muted'>{$row->baseline_clicks}</td>"
+                . "<td class='nb-ap-cell'>" . $delta($row->cp14_clicks, $row->baseline_clicks) . "</td>"
+                . "<td class='nb-ap-cell'>" . $delta($row->cp28_clicks, $row->baseline_clicks) . "</td>"
+                . "<td class='nb-ap-cell'>" . $delta($row->cp56_clicks, $row->baseline_clicks) . "</td>"
                 . "<td style='padding:8px 12px;'>{$badge}</td>"
                 . '</tr>';
         }
         $tbody .= '</tbody>';
 
         return new HtmlString(
-            '<div style="overflow-x:auto;">'
+            $this->apThemeStyles()
+            . '<div style="overflow-x:auto;">'
             . '<table style="width:100%;border-collapse:collapse;">'
             . $thead . $tbody
             . '</table></div>'
@@ -902,11 +935,12 @@ class SeoAutopilot extends Page
 
     private function renderReportsControls(): HtmlString
     {
-        $html = '<div style="display:flex;gap:12px;align-items:flex-end;margin-bottom:12px;">'
-            . '<div><label style="font-size:12px;color:#9ca3af;">Период от</label><br>'
-            . '<input type="date" wire:model="report_from" style="background:#1f2937;border:1px solid #374151;border-radius:6px;padding:6px 10px;color:#e5e7eb;font-size:13px;"></div>'
-            . '<div><label style="font-size:12px;color:#9ca3af;">Период до</label><br>'
-            . '<input type="date" wire:model="report_to" style="background:#1f2937;border:1px solid #374151;border-radius:6px;padding:6px 10px;color:#e5e7eb;font-size:13px;"></div>'
+        $html = $this->apThemeStyles()
+            . '<div style="display:flex;gap:12px;align-items:flex-end;margin-bottom:12px;">'
+            . '<div><label class="nb-ap-muted" style="font-size:12px;">Период от</label><br>'
+            . '<input type="date" wire:model="report_from" class="nb-ap-input"></div>'
+            . '<div><label class="nb-ap-muted" style="font-size:12px;">Период до</label><br>'
+            . '<input type="date" wire:model="report_to" class="nb-ap-input"></div>'
             . '<button wire:click="generateReport" style="background:#7c3aed;color:white;border:none;border-radius:6px;padding:8px 16px;font-size:13px;cursor:pointer;">Сформировать ZIP-отчёт</button>'
             . '</div>';
         return new HtmlString($html);

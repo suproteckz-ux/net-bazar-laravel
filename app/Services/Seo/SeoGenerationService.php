@@ -4,6 +4,7 @@ namespace App\Services\Seo;
 
 use App\Exceptions\BudgetLimitException;
 use App\Models\AiUsageLog;
+use App\Models\ManualCategory;
 use App\Models\ProductSeoOverride;
 use App\Models\SeoAiSetting;
 use App\Models\SeoGenerationBatch;
@@ -303,6 +304,169 @@ class SeoGenerationService
         }
 
         return $result;
+    }
+
+    /**
+     * Generate and persist SEO for a manual category.
+     * Writes to draft columns — live fields are not updated until publishManualCategoryDraft().
+     *
+     * Field mapping (manual_categories ↔ AI output):
+     *   seo_description ← draft_meta_description ← meta_description
+     *   description     ← draft_seo_text          ← editorial_description
+     *
+     * @throws \RuntimeException
+     */
+    public function generateForManualCategory(int $categoryId, bool $overwritePublished = false, ?\Closure $cancelCheck = null): ManualCategory
+    {
+        $this->checkCostLimits();
+
+        $category = DB::table('manual_categories as mc')
+            ->leftJoin('manual_categories as parent', 'parent.id', '=', 'mc.parent_id')
+            ->where('mc.id', $categoryId)
+            ->select('mc.*', DB::raw('parent.name as parent_name'))
+            ->first();
+
+        if (!$category) {
+            throw new \RuntimeException("Ручная категория не найдена: {$categoryId}");
+        }
+
+        if (!$overwritePublished
+            && ($category->seo_status ?? 'none') === 'published'
+            && !empty($category->seo_title)
+            && !empty($category->seo_description)
+            && !empty($category->h1)
+        ) {
+            Log::info("Skipping manual category {$categoryId}: fully published SEO already exists.");
+            return ManualCategory::findOrFail($categoryId);
+        }
+
+        // Product IDs for this category and active children
+        $childIds = DB::table('manual_categories')
+            ->where('parent_id', $categoryId)
+            ->where('is_active', true)
+            ->pluck('id')
+            ->toArray();
+        $allIds = array_merge([$categoryId], $childIds);
+
+        $productCount = DB::table('product_manual_categories')
+            ->whereIn('manual_category_id', $allIds)
+            ->count();
+
+        $sampleProducts = DB::table('products as p')
+            ->join('product_manual_categories as pmc', 'pmc.sku', '=', 'p.sku')
+            ->whereIn('pmc.manual_category_id', $allIds)
+            ->where('p.present', 1)
+            ->orderBy('p.price_kzt', 'asc')
+            ->limit(8)
+            ->pluck('p.name')
+            ->toArray();
+
+        $topBrands = DB::table('products as p')
+            ->join('product_manual_categories as pmc', 'pmc.sku', '=', 'p.sku')
+            ->whereIn('pmc.manual_category_id', $allIds)
+            ->where('p.present', 1)
+            ->whereNotNull('p.brand')->where('p.brand', '!=', '')->where('p.brand', '!=', 'No brand')
+            ->groupBy('p.brand')
+            ->orderByRaw('COUNT(*) DESC')
+            ->limit(8)
+            ->pluck('p.brand')
+            ->toArray();
+
+        $priceStats = DB::table('products as p')
+            ->join('product_manual_categories as pmc', 'pmc.sku', '=', 'p.sku')
+            ->whereIn('pmc.manual_category_id', $allIds)
+            ->where('p.present', 1)
+            ->where('p.price_kzt', '>', 0)
+            ->selectRaw('MIN(p.price_kzt) as min_price, MAX(p.price_kzt) as max_price')
+            ->first();
+
+        $subcategoryNames = DB::table('manual_categories')
+            ->where('parent_id', $categoryId)
+            ->where('is_active', true)
+            ->orderBy('sort_order')
+            ->limit(10)
+            ->pluck('name')
+            ->toArray();
+
+        $path = $category->parent_name
+            ? $category->parent_name . ' > ' . $category->name
+            : $category->name;
+
+        $categoryData = [
+            'id'              => 'mc-' . $categoryId,
+            'name'            => $category->name,
+            'path'            => $path,
+            'product_count'   => $productCount,
+            'sample_products' => $sampleProducts,
+            'top_brands'      => $topBrands,
+            'price_min_kzt'   => $priceStats?->min_price ? (int) $priceStats->min_price : null,
+            'price_max_kzt'   => $priceStats?->max_price ? (int) $priceStats->max_price : null,
+            'subcategories'   => $subcategoryNames,
+        ];
+
+        $result = $this->ai->generateCategorySeo($categoryData, $cancelCheck);
+
+        $warnings    = (array) ($result['warnings'] ?? []);
+        $missingInfo = (array) ($result['missing_information'] ?? []);
+        $hasBlocking = $this->classifyBlockingWarning($warnings);
+
+        DB::table('manual_categories')->where('id', $categoryId)->update([
+            'draft_seo_title'        => $result['seo_title'],
+            'draft_meta_description' => $result['meta_description'],
+            'draft_h1'               => $result['h1'],
+            'draft_seo_text'         => $result['editorial_description'] ?? null,
+            'seo_ai_generated'       => true,
+            'seo_status'             => 'draft',
+            'ai_warnings'            => !empty($warnings) ? json_encode($warnings) : null,
+            'ai_missing_info'        => !empty($missingInfo) ? json_encode($missingInfo) : null,
+            'has_blocking_warnings'  => $hasBlocking,
+            'updated_at'             => now(),
+        ]);
+
+        if ($hasBlocking) {
+            Log::warning("SEO manual category: blocking warnings for {$categoryId}", $warnings);
+        }
+
+        if (!$hasBlocking && $this->autoPublishCategoriesEnabled()) {
+            try {
+                $this->publishManualCategoryDraft($categoryId);
+            } catch (\Throwable $e) {
+                Log::warning("Auto-publish manual category failed for {$categoryId}", ['error' => $e->getMessage()]);
+            }
+        }
+
+        return ManualCategory::findOrFail($categoryId)->fresh();
+    }
+
+    /**
+     * Publish AI draft SEO for a manual category.
+     * Copies draft columns → live columns, then clears draft columns.
+     *
+     *   draft_seo_title        → seo_title
+     *   draft_meta_description → seo_description
+     *   draft_h1               → h1
+     *   draft_seo_text         → description
+     */
+    public function publishManualCategoryDraft(int $categoryId): void
+    {
+        $cat = DB::table('manual_categories')->where('id', $categoryId)->first();
+
+        if (!$cat || empty($cat->draft_seo_title)) {
+            throw new \RuntimeException("Нет AI-черновика для ручной категории {$categoryId}");
+        }
+
+        DB::table('manual_categories')->where('id', $categoryId)->update([
+            'seo_title'              => $cat->draft_seo_title,
+            'seo_description'        => $cat->draft_meta_description,
+            'h1'                     => $cat->draft_h1,
+            'description'            => $cat->draft_seo_text,
+            'draft_seo_title'        => null,
+            'draft_meta_description' => null,
+            'draft_h1'               => null,
+            'draft_seo_text'         => null,
+            'seo_status'             => 'published',
+            'updated_at'             => now(),
+        ]);
     }
 
     /**

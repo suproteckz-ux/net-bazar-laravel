@@ -88,6 +88,33 @@ class SeoStatsWidget extends StatsOverviewWidget
                 ->count();
 
             $manualCatTotal = DB::table('manual_categories')->count();
+            $manualCatActive = DB::table('manual_categories')->where('is_active', true)->count();
+
+            $manualCatPublished = DB::table('manual_categories')
+                ->where('seo_status', 'published')
+                ->whereNotNull('seo_title')->where('seo_title', '!=', '')
+                ->whereNotNull('seo_description')->where('seo_description', '!=', '')
+                ->whereNotNull('h1')->where('h1', '!=', '')
+                ->count();
+
+            $manualCatPartial = DB::table('manual_categories')
+                ->whereNotNull('seo_title')->where('seo_title', '!=', '')
+                ->where(fn ($q) =>
+                    $q->whereNull('seo_description')->orWhere('seo_description', '')
+                      ->orWhereNull('h1')->orWhere('h1', '')
+                )
+                ->count();
+
+            $manualCatNone = DB::table('manual_categories')
+                ->whereNull('seo_title')
+                ->orWhere('seo_title', '')
+                ->count();
+
+            $manualCatDrafts = DB::table('manual_categories')
+                ->where('seo_status', 'draft')
+                ->whereNotNull('draft_seo_title')->where('draft_seo_title', '!=', '')
+                ->count();
+
             $manualCatWithSeo = DB::table('manual_categories')
                 ->whereNotNull('seo_title')->where('seo_title', '!=', '')
                 ->count();
@@ -109,7 +136,8 @@ class SeoStatsWidget extends StatsOverviewWidget
             $aiDrafts = $pendingApproval = $published = $withEditorialDesc = 0;
             $kaspiCatTotal = $kaspiCatPublished = $kaspiCatFull = $kaspiCatPartial = 0;
             $kaspiCatNone = $kaspiCatDrafts = $kaspiCatBlocking = 0;
-            $manualCatTotal = $manualCatWithSeo = 0;
+            $manualCatTotal = $manualCatActive = $manualCatPublished = $manualCatPartial = 0;
+            $manualCatNone = $manualCatDrafts = $manualCatWithSeo = 0;
             $pagesWithSeo = $aiErrors = 0;
         }
 
@@ -171,6 +199,25 @@ class SeoStatsWidget extends StatsOverviewWidget
             Stat::make('Ошибок AI (7 дней)', number_format($aiErrors, 0, '.', ' '))
                 ->description($aiErrors > 0 ? 'Требуют внимания' : 'Всё в порядке')
                 ->color($aiErrors > 0 ? 'danger' : 'success'),
+
+            // --- Manual categories SEO (separate block, do not mix with product/Kaspi stats) ---
+            Stat::make('Ручных категорий', number_format($manualCatTotal, 0, '.', ' '))
+                ->description('Активных: ' . $manualCatActive)
+                ->color('gray'),
+
+            Stat::make('Ручные кат.: опубликовано', number_format($manualCatPublished, 0, '.', ' '))
+                ->description(
+                    'Частично: ' . $manualCatPartial .
+                    ' · Нет SEO: ' . $manualCatNone .
+                    ($manualCatActive > 0
+                        ? ' (' . number_format($manualCatPublished / $manualCatActive * 100, 1) . '% покрытие)'
+                        : '')
+                )
+                ->color($manualCatPublished > 0 ? 'success' : 'gray'),
+
+            Stat::make('Ручные кат.: черновики AI', number_format($manualCatDrafts, 0, '.', ' '))
+                ->description('Ожидают публикации')
+                ->color($manualCatDrafts > 0 ? 'warning' : 'gray'),
         ];
     }
 }

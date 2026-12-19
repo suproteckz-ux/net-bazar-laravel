@@ -2,6 +2,7 @@
 
 namespace App\Services\Seo;
 
+use App\Jobs\GenerateManualCategorySeoJob;
 use App\Jobs\GenerateProductSeoJob;
 use App\Models\AutopilotSetting;
 use App\Models\PrimarySeodiscoveryRun;
@@ -181,6 +182,109 @@ class PrimarySeoPipelineService
 
         } catch (\Throwable $e) {
             $run->markFailed($e->getMessage());
+        }
+
+        return $run;
+    }
+
+    /**
+     * Discover active manual categories without published SEO and enqueue generation jobs.
+     * Respects the same daily_primary_limit as product discovery.
+     * Excludes empty categories (no products at all, including children).
+     */
+    public function runManualCategoryDiscovery(bool $isAuto = false): PrimarySeodiscoveryRun
+    {
+        $run = PrimarySeodiscoveryRun::create([
+            'type'       => 'manual_categories',
+            'status'     => 'running',
+            'started_at' => now(),
+            'metadata'   => ['is_auto' => $isAuto],
+        ]);
+
+        try {
+            $remaining = $this->remainingSlotsToday();
+
+            if ($remaining <= 0) {
+                $run->markCompleted([
+                    'found'      => 0,
+                    'dispatched' => 0,
+                    'skipped'    => 0,
+                    'metadata'   => array_merge($run->metadata ?? [], [
+                        'skip_reason' => 'Суточный лимит первичного SEO достигнут.',
+                    ]),
+                ]);
+                return $run;
+            }
+
+            // Active categories without fully published SEO
+            $categories = DB::table('manual_categories as mc')
+                ->where('mc.is_active', true)
+                ->where(function ($q) {
+                    $q->whereNull('mc.seo_status')
+                      ->orWhere('mc.seo_status', 'none')
+                      ->orWhere('mc.seo_status', 'draft')
+                      ->orWhere(function ($q2) {
+                          // published but incomplete
+                          $q2->where('mc.seo_status', 'published')
+                             ->where(fn ($q3) =>
+                                 $q3->whereNull('mc.seo_title')->orWhere('mc.seo_title', '')
+                                    ->orWhereNull('mc.seo_description')->orWhere('mc.seo_description', '')
+                                    ->orWhereNull('mc.h1')->orWhere('mc.h1', '')
+                             );
+                      });
+                })
+                ->pluck('mc.id')
+                ->toArray();
+
+            // Filter out categories with zero products (including children)
+            $nonEmpty = [];
+            foreach ($categories as $catId) {
+                $childIds = DB::table('manual_categories')
+                    ->where('parent_id', $catId)
+                    ->where('is_active', true)
+                    ->pluck('id')
+                    ->toArray();
+                $count = DB::table('product_manual_categories')
+                    ->whereIn('manual_category_id', array_merge([$catId], $childIds))
+                    ->count();
+                if ($count > 0) {
+                    $nonEmpty[] = $catId;
+                }
+            }
+
+            $found      = count($nonEmpty);
+            $dispatched = 0;
+            $skipped    = max(0, $found - $remaining);
+
+            if ($found > 0) {
+                $batch = SeoGenerationBatch::create([
+                    'type'            => 'manual_category_pipeline',
+                    'status'          => 'running',
+                    'pilot_limit'     => min($found, $remaining),
+                    'total_items'     => $found,
+                    'success_count'   => 0,
+                    'skipped_count'   => 0,
+                    'error_count'     => 0,
+                    'actual_cost_usd' => 0,
+                    'started_by'      => 'autopilot',
+                    'started_at'      => now(),
+                ]);
+
+                foreach (array_slice($nonEmpty, 0, $remaining) as $catId) {
+                    GenerateManualCategorySeoJob::dispatch($catId, false, $batch->id)->onQueue('default');
+                    $dispatched++;
+                }
+            }
+
+            $run->markCompleted(['found' => $found, 'dispatched' => $dispatched, 'skipped' => $skipped]);
+
+            Log::info('Manual category SEO discovery completed', [
+                'found' => $found, 'dispatched' => $dispatched,
+            ]);
+
+        } catch (\Throwable $e) {
+            $run->markFailed($e->getMessage());
+            Log::error('Manual category SEO discovery failed', ['error' => $e->getMessage()]);
         }
 
         return $run;
