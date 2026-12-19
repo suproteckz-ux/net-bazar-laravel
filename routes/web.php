@@ -78,3 +78,5 @@ Route::get('/admin/reports/{id}/download', [AutopilotReportDownloadController::c
     ->name('admin.reports.download')
     ->where('id', '[0-9]+')
     ->middleware('auth');
+Route::get('/supplier-images/{hash}', [\App\Http\Controllers\Api\SupplierController::class, 'image'])
+    ->where('hash', '[a-f0-9]{64}');

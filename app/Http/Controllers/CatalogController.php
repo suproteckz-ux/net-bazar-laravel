@@ -56,10 +56,11 @@ class CatalogController extends Controller
         }
 
         $query = DB::table('products as p')
+            ->leftJoin('supplier_products as sp', 'sp.sku', '=', 'p.sku')
             ->leftJoin('kaspi_content as kc', 'kc.sku', '=', 'p.sku')
             ->where('p.present', 1)
             ->select(
-                'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
+                'sp.article', 'p.quantity', 'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
                 'p.source_photos_json', 'p.editorial_photos_json',
                 'kc.photos_json as kaspi_photos_json',
                 'kc.manual_photos_json'
@@ -69,7 +70,10 @@ class CatalogController extends Controller
             $query->where(function ($w) use ($q) {
                 $w->where('p.sku', $q)
                   ->orWhere('p.name', 'like', '%' . $q . '%')
-                  ->orWhere('p.brand', 'like', '%' . $q . '%');
+                  ->orWhere('p.brand', 'like', '%' . $q . '%')
+                  ->orWhere('sp.article', 'like', '%'.$q.'%');
+                $normalized = \App\Services\SupplierImport::normalize($q);
+                if ($normalized !== '') $w->orWhere('sp.normalized_article','like','%'.$normalized.'%');
             });
         }
 
@@ -156,6 +160,7 @@ class CatalogController extends Controller
 
         $products = DB::table('products as p')
             ->leftJoin('source_categories as sc', 'sc.id', '=', 'p.source_category_id')
+            ->leftJoin('supplier_products as sp', 'sp.sku', '=', 'p.sku')
             ->leftJoin('kaspi_content as kc', 'kc.sku', '=', 'p.sku')
             ->where('p.present', 1)
             ->where(function ($q) use ($patterns) {
@@ -165,7 +170,7 @@ class CatalogController extends Controller
                 }
             })
             ->select(
-                'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
+                'sp.article', 'p.quantity', 'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
                 'p.source_photos_json', 'p.editorial_photos_json',
                 'kc.photos_json as kaspi_photos_json',
                 'kc.manual_photos_json'
@@ -211,10 +216,11 @@ class CatalogController extends Controller
         $ancestors = $this->loadCategoryAncestors($categoryId);
 
         $query = DB::table('products as p')
+            ->leftJoin('supplier_products as sp', 'sp.sku', '=', 'p.sku')
             ->leftJoin('kaspi_content as kc', 'kc.sku', '=', 'p.sku')
             ->where('p.present', 1)
             ->select(
-                'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
+                'sp.article', 'p.quantity', 'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
                 'p.source_photos_json', 'p.editorial_photos_json',
                 'kc.photos_json as kaspi_photos_json',
                 'kc.manual_photos_json'
@@ -224,7 +230,10 @@ class CatalogController extends Controller
             $query->where(function ($w) use ($q) {
                 $w->where('p.sku', $q)
                   ->orWhere('p.name', 'like', '%' . $q . '%')
-                  ->orWhere('p.brand', 'like', '%' . $q . '%');
+                  ->orWhere('p.brand', 'like', '%' . $q . '%')
+                  ->orWhere('sp.article', 'like', '%'.$q.'%');
+                $normalized = \App\Services\SupplierImport::normalize($q);
+                if ($normalized !== '') $w->orWhere('sp.normalized_article','like','%'.$normalized.'%');
             });
         }
 

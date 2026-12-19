@@ -18,3 +18,13 @@ Route::middleware(['kaspi.auth', 'throttle:300,1'])
         Route::post('/catalog/products', [CatalogSyncController::class, 'upsertProducts']);
         Route::post('/media/images',     [CatalogSyncController::class, 'uploadImage']);
     });
+
+Route::prefix('suppliers/io')->middleware([\App\Http\Middleware\SupplierAuth::class, 'throttle:300,1'])
+    ->controller(\App\Http\Controllers\Api\SupplierController::class)
+    ->group(function () {
+        Route::get('state', 'state');
+        Route::post('validate', 'validatePlan');
+        Route::put('categories', 'categories');
+        Route::put('products', 'products');
+        Route::patch('offers', 'offers');
+    });

@@ -5,6 +5,9 @@
     $manCatCanonical = $siteUrl . '/category/' . $category->slug;
 @endphp
 
+@if(!empty($category->pilot))
+@section('meta_robots')<meta name="robots" content="noindex,nofollow">@endsection
+@endif
 @section('title', $seoTitle)
 @section('meta_description', $metaDescription)
 
@@ -118,6 +121,9 @@
                             <div class="nb-card__body">
                                 <span class="nb-card__brand">{{ $product->brand ? mb_strtoupper($product->brand) : '' }}</span>
                                 <h2 class="nb-card__title">{{ $product->name }}</h2>
+                                @if(isset($product->article))
+                                    <span>{{ $product->quantity > 0 ? 'В наличии · Поставка 1–2 дня' : 'Нет в наличии' }}</span>
+                                @endif
                                 <div class="nb-card__foot">
                                     <span class="nb-card__price nb-price">
                                         {{ number_format((float)$product->price_kzt, 0, '.', ' ') }}

@@ -283,8 +283,9 @@ class AutopilotAiOptimizer
             if ($entityType === 'product') {
                 $p = DB::table('products as p')
                     ->leftJoin('kaspi_content as kc', 'kc.sku', '=', 'p.sku')
+            ->leftJoin('supplier_products as sp','sp.sku','=','p.sku')
                     ->where('p.sku', $entityId)
-                    ->select('p.name', 'p.brand', 'p.editorial_description', 'kc.description', 'kc.attributes_json')
+                    ->select('p.name', 'p.brand', 'p.editorial_description', DB::raw('COALESCE(sp.description,kc.description) as description'), DB::raw('COALESCE(sp.attributes,kc.attributes_json) as attributes_json'))
                     ->first();
                 return $p ? (array) $p : ['name' => $entityId];
             }

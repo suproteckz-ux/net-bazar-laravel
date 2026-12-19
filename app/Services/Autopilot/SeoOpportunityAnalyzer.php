@@ -231,6 +231,9 @@ class SeoOpportunityAnalyzer
             ->where('gsc_setting_id', $gscId)
             ->whereBetween('date', [$from->toDateString(), $to->toDateString()])
             ->whereIn('entity_type', $types->toArray())
+            ->where(function ($q) {
+                $q->where('entity_type','!=','product')->orWhereNotIn('entity_id',DB::table('supplier_products')->select('sku')->where('indexable',false));
+            })
             ->groupBy('entity_type', 'entity_id', 'page')
             ->selectRaw(
                 'entity_type, entity_id, page,
