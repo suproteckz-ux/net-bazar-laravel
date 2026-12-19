@@ -152,4 +152,26 @@ class TechnicalSeoAuditTest extends TestCase
         $this->assertDatabaseHas('technical_seo_audits', ['status' => 'completed']);
         $this->assertIsArray($audit->results);
     }
+
+    // ─── Regression: NB-SEO-06.1 ─────────────────────────────────────
+
+    public function test_audit_does_not_reference_products_created_at(): void
+    {
+        // products table has no created_at / updated_at — the audit must
+        // not ORDER BY those columns or it throws SQLSTATE[42S22].
+        Http::fake(['*' => Http::response('<html>OK</html>', 200)]);
+
+        $this->insertProduct('REG-061-A', ['last_imported_at' => now()->subHour()]);
+        $this->insertProduct('REG-061-B', ['last_imported_at' => now()]);
+
+        $service = app(TechnicalSeoAuditService::class);
+
+        // Will throw if the query uses a non-existent column
+        $audit = $service->run(false);
+
+        $this->assertEquals('completed', $audit->status);
+
+        $ogCheck = collect($audit->results)->firstWhere('id', 'open_graph');
+        $this->assertNotNull($ogCheck);
+    }
 }

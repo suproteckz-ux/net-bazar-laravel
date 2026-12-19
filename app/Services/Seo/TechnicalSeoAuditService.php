@@ -199,7 +199,7 @@ class TechnicalSeoAuditService
     private function checkOpenGraph(): array
     {
         $slug = DB::table('products')->where('present', 1)->whereNotNull('url_slug')
-            ->orderByDesc('created_at')->value('url_slug');
+            ->orderByDesc('last_imported_at')->value('url_slug');
 
         if (!$slug) {
             return $this->check('open_graph', 'warn', 'Нет товаров для проверки Open Graph.', '');
