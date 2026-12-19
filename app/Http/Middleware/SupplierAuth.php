@@ -24,7 +24,7 @@ class SupplierAuth
             } catch (\Throwable) {
                 return response()->json(['error' => 'disabled'], 404);
             }
-            if ($grant['expires'] <= time() || ! in_array($grant['mode'], ['validate', 'pilot'], true)) {
+            if ($grant['expires'] <= time() || ! in_array($grant['mode'], ['validate', 'pilot', 'bulk'], true)) {
                 return response()->json(['error' => 'disabled'], 404);
             }
             $mode = $grant['mode'];

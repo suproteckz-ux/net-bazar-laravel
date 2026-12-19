@@ -23,6 +23,7 @@ Route::prefix('suppliers/io')->middleware([\App\Http\Middleware\SupplierAuth::cl
     ->controller(\App\Http\Controllers\Api\SupplierController::class)
     ->group(function () {
         Route::get('state', 'state');
+        Route::put('parts/{hash}', 'part')->where('hash','[a-f0-9]{64}');
         Route::post('validate', 'validatePlan');
         Route::put('categories', 'categories');
         Route::put('products', 'products');

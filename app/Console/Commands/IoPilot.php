@@ -2,13 +2,14 @@
 
 namespace App\Console\Commands;
 
+use App\Services\SupplierParts;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\File;
 
 class IoPilot extends Command
 {
-    protected $signature = 'io:pilot {mode : validate, pilot or off} {verifier? : SHA-256 verifier only}';
+    protected $signature = 'io:pilot {mode : validate, pilot, bulk or off} {verifier? : SHA-256 verifier only}';
 
     protected $description = 'Open a temporary Import Oils validation session, promote it or revoke it';
 
@@ -19,6 +20,11 @@ class IoPilot extends Command
         if ($mode === 'off') {
             if (is_file($path) && ! File::delete($path)) {
                 return self::FAILURE;
+            }
+            foreach (glob(SupplierParts::directory().'/*') ?: [] as $part) {
+                if (preg_match('/^[a-f0-9]{64}$/D', basename($part))) {
+                    File::delete($part);
+                }
             }
             $this->info('Pilot revoked');
 
@@ -31,13 +37,16 @@ class IoPilot extends Command
         }
         if ($mode === 'validate' && preg_match('/^[0-9a-f]{64}$/D', (string) $this->argument('verifier'))) {
             $grant = ['mode' => 'validate', 'expires' => time() + 1800, 'digest' => $this->argument('verifier')];
-        } elseif ($mode === 'pilot' && is_file($path)) {
+        } elseif (in_array($mode, ['bulk', 'pilot'], true) && is_file($path)) {
             $grant = Crypt::decryptString(File::get($path));
             $grant = json_decode($grant, true, flags: JSON_THROW_ON_ERROR);
             if ($grant['mode'] !== 'validate' || $grant['expires'] <= time()) {
                 return self::FAILURE;
             }
-            $grant['mode'] = 'pilot';
+            $grant['mode'] = $mode;
+            if ($mode === 'bulk') {
+                $grant['expires'] = time() + 5400;
+            }
         } else {
             $this->error('Invalid mode, verifier or session.');
 

@@ -4,7 +4,9 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\SitemapController;
+use App\Services\SupplierAudit;
 use App\Services\SupplierImport;
+use App\Services\SupplierParts;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -15,6 +17,11 @@ class SupplierController extends Controller
 {
     public function state(Request $request): JsonResponse
     {
+        if ($request->query('audit') === '1') {
+            abort_unless(config('suppliers.io.mode') === 'bulk', 403);
+
+            return response()->json(SupplierAudit::report())->header('Cache-Control', 'no-store');
+        }
         $operation = $request->query('operation_id');
         if ($operation !== null) {
             abort_unless(is_string($operation) && Str::isUuid($operation), 422);
@@ -28,6 +35,13 @@ class SupplierController extends Controller
             'products' => DB::table('supplier_products')->where('supplier_code', 'io')->get(['external_product_id', 'sku', 'revision']),
             'categories' => DB::table('supplier_categories')->where('supplier_code', 'io')->get(['external_category_id', 'manual_category_id', 'revision']),
         ]);
+    }
+
+    public function part(Request $request, string $hash): JsonResponse
+    {
+        SupplierParts::put($hash, $request->getContent());
+
+        return response()->json(['sha256' => $hash]);
     }
 
     public function image(string $hash)
@@ -87,7 +101,7 @@ class SupplierController extends Controller
 
             return $result;
         }, 3);
-        if (! $dry && $action !== 'offers') {
+        if (! $dry && $action !== 'offers' && config('suppliers.io.mode') !== 'bulk') {
             SitemapController::forgetProductCache();
             $host = parse_url(rtrim(config('netbazar.contact.site_url'), '/'), PHP_URL_HOST) ?: 'default';
             Cache::forget("sitemap.$host:manual-categories");

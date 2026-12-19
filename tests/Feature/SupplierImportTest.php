@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Services\SupplierParts;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -207,6 +208,38 @@ class SupplierImportTest extends TestCase
             $this->assertSame('off', config('suppliers.io.mode'));
             $this->artisan('io:pilot', ['mode' => 'off'])->assertSuccessful();
             $this->getJson($this->api.'state')->assertNotFound();
+        } finally {
+            $this->app->useStoragePath($previous);
+        }
+    }
+
+    public function test_bulk_upload_parts_audit_and_index(): void
+    {
+        config(['suppliers.io.mode' => 'off', 'suppliers.io.token' => '']);
+        $previous = storage_path();
+        $this->app->useStoragePath($previous.'/framework/testing/io-'.Str::uuid());
+        try {
+            $token = bin2hex(random_bytes(32));
+            $this->artisan('io:pilot', ['mode' => 'validate', 'verifier' => hash('sha256', $token)])->assertSuccessful();
+            $this->artisan('io:pilot', ['mode' => 'bulk'])->assertSuccessful();
+            $this->withToken($token);
+            $this->putJson($this->api.'categories', $this->body() + ['categories' => $this->cats])->assertOk();
+            $part = $this->items[0]['media'][0];
+            $bytes = base64_decode($part['encoded']);
+            $hash = hash('sha256', $bytes);
+            $this->call('PUT', $this->api.'parts/'.$hash, [], [], [], ['HTTP_AUTHORIZATION' => 'Bearer '.$token], 'wrong')->assertStatus(422);
+            $this->call('PUT', $this->api.'parts/'.$hash, [], [], [], ['HTTP_AUTHORIZATION' => 'Bearer '.$token], $bytes)->assertOk();
+            $this->items[0]['media'][0]['encoded'] = [$hash];
+            $this->putJson($this->api.'products', $this->body() + ['entries' => $this->items])->assertOk();
+            $this->items[0]['media'][0]['encoded'] = '@stored';
+            $this->putJson($this->api.'products', $this->body(2) + ['entries' => $this->items])->assertOk();
+            $this->getJson($this->api.'state?audit=1')->assertOk()->assertJsonCount(5, 'products')->assertJsonCount(128, 'categories')->assertJsonPath('queue', 0);
+            $this->assertDatabaseHas('supplier_products', ['sku' => $this->items[0]['sku'], 'indexable' => 0]);
+            $this->artisan('io:index', ['products' => 6, 'categories' => 2])->assertFailed();
+            $this->artisan('io:index', ['products' => 5, 'categories' => 2])->assertSuccessful();
+            $this->assertDatabaseHas('supplier_products', ['sku' => $this->items[0]['sku'], 'indexable' => 1]);
+            $this->artisan('io:pilot', ['mode' => 'off'])->assertSuccessful();
+            $this->assertFileDoesNotExist(SupplierParts::directory().'/'.$hash);
         } finally {
             $this->app->useStoragePath($previous);
         }

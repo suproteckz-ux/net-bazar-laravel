@@ -34,7 +34,7 @@ class SupplierImport
     public function apply(string $action, array $body): array
     {
         $this->dry = $action === 'validate';
-        $this->full = config('suppliers.io.mode') === 'full';
+        $this->full = in_array(config('suppliers.io.mode'), ['full', 'bulk'], true);
         $this->fields($body, 'operation_id supplier revision '.match ($action) {
             'categories' => 'categories','validate' => 'categories entries',default => 'entries'
         });
@@ -92,7 +92,7 @@ class SupplierImport
             } else {
                 DB::table('manual_categories')->where('id', $local)->update($data);
             }
-            DB::table('supplier_categories')->updateOrInsert($identity, ['manual_category_id' => $local, 'source_name' => $r['source_name'], 'revision' => $this->revision, 'indexable' => $this->full]);
+            DB::table('supplier_categories')->updateOrInsert($identity, ['manual_category_id' => $local, 'source_name' => $r['source_name'], 'revision' => $this->revision, 'indexable' => config('suppliers.io.mode') === 'full' || ($old->indexable ?? false)]);
         }
         $this->nodes[$r['key']] = $local ?? -1;
 
@@ -106,8 +106,17 @@ class SupplierImport
         foreach ($files as $f) {
             $this->fields($f, 'filename bytes sha256 encoded');
             $h = $f['sha256'];
-            abort_unless(is_string($h) && preg_match('/^[a-f0-9]{64}$/D', $h) && ! isset($images[$h]) && is_int($f['bytes']) && $f['bytes'] > 0 && $f['bytes'] <= 10485760 && is_string($f['encoded']) && is_string($f['filename']), 422);
-            $data = base64_decode($f['encoded'], true);
+            abort_unless(is_string($h) && preg_match('/^[a-f0-9]{64}$/D', $h) && ! isset($images[$h]) && is_int($f['bytes']) && $f['bytes'] > 0 && $f['bytes'] <= 10485760 && (is_string($f['encoded']) || is_array($f['encoded'])) && is_string($f['filename']), 422);
+            if (is_array($f['encoded'])) {
+                $data = SupplierParts::read($f['encoded'], $f['bytes']);
+            } elseif ($f['encoded'] === '@stored') {
+                abort_unless(config('suppliers.io.mode') === 'bulk', 403);
+                $encoded = DB::table('supplier_media')->where('sha256', $h)->value('encoded');
+                abort_unless($encoded, 409);
+                $data = base64_decode($encoded, true);
+            } else {
+                $data = base64_decode($f['encoded'], true);
+            }
             abort_unless($data !== false && strlen($data) === $f['bytes'] && hash('sha256', $data) === $h, 422);
             $mime = (@getimagesizefromstring($data))['mime'] ?? '';
             $ext = ['image/jpeg' => 'jpe?g', 'image/png' => 'png', 'image/webp' => 'webp', 'image/gif' => 'gif'][$mime] ?? null;
@@ -166,7 +175,7 @@ class SupplierImport
             }
             $images = $this->media($r['media']);
             $data += ['name' => $c['name'], 'brand' => $c['brand'], 'source_description' => $c['description'], 'source_photos_json' => json_encode(array_values($images))];
-            $map += ['article' => $c['article'], 'normalized_article' => self::normalize($c['article']), 'description' => $c['description'], 'attributes' => json_encode($c['attributes'], JSON_UNESCAPED_UNICODE), 'media' => json_encode(array_keys($images)), 'indexable' => $this->full];
+            $map += ['article' => $c['article'], 'normalized_article' => self::normalize($c['article']), 'description' => $c['description'], 'attributes' => json_encode($c['attributes'], JSON_UNESCAPED_UNICODE), 'media' => json_encode(array_keys($images)), 'indexable' => config('suppliers.io.mode') === 'full' || ($old->indexable ?? false)];
             if ($old && ((! $images && json_decode($old->media, true)) || ($c['description'] === '' && $old->description !== ''))) {
                 abort(409);
             }
@@ -194,7 +203,7 @@ class SupplierImport
                     DB::table('supplier_product_media')->insert(['sku' => $sku, 'sha256' => $hash]);
                 }
             }
-            DB::table('stock_pp3')->updateOrInsert(['sku' => $sku],['export_sku' => $sku, 'match_method' => 'exact', 'raw_stock' => $q, 'quantity' => $q, 'source_available' => $o['available'], 'preorder_days' => 0, 'state' => $o['stock_state'], 'present_export' => 1, 'updated_at' => now()->toISOString()]);
+            DB::table('stock_pp3')->updateOrInsert(['sku' => $sku], ['export_sku' => $sku, 'match_method' => 'exact', 'raw_stock' => $q, 'quantity' => $q, 'source_available' => $o['available'], 'preorder_days' => 0, 'state' => $o['stock_state'], 'present_export' => 1, 'updated_at' => now()->toISOString()]);
         }
 
         return [$sku, ! $old];
