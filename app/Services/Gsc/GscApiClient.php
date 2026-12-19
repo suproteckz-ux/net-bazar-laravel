@@ -76,10 +76,13 @@ class GscApiClient
      * Submit (or re-submit) a sitemap to Google Search Console.
      * Endpoint: PUT /sites/{siteUrl}/sitemaps/{feedpath}
      * Returns true on success, throws on error.
+     *
+     * Uses the write-scope token (webmasters, not webmasters.readonly).
+     * A readonly token causes HTTP 403 "insufficient authentication scopes".
      */
     public function submitSitemap(GscSetting $setting, string $sitemapUrl): bool
     {
-        $token    = $this->auth->getAccessToken($setting);
+        $token    = $this->auth->getWriteAccessToken($setting);
         $siteUrl  = rawurlencode($setting->site_url);
         $feedPath = rawurlencode($sitemapUrl);
 

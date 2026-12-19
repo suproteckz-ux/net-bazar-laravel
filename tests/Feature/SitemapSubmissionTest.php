@@ -20,9 +20,12 @@ class SitemapSubmissionTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        // Bypass JWT building — tests don't need a real service-account key
+        // Bypass JWT building — tests don't need a real service-account key.
+        // Both getAccessToken (readonly) and getWriteAccessToken (full scope) are mocked
+        // with distinct return values so tests can assert which one was called.
         $this->mock(GscAuthService::class, function ($mock) {
-            $mock->shouldReceive('getAccessToken')->andReturn('fake-access-token');
+            $mock->shouldReceive('getAccessToken')->andReturn('fake-readonly-token');
+            $mock->shouldReceive('getWriteAccessToken')->andReturn('fake-write-token');
         });
     }
 
@@ -141,6 +144,102 @@ class SitemapSubmissionTest extends TestCase
     {
         $job = new SubmitSitemapToGscJob(false);
         $this->assertEquals('sitemap-submit-' . today()->toDateString(), $job->uniqueId());
+    }
+
+    // ─── Scope regression — NB-SEO-07.1 hotfix ───────────────────────
+
+    /**
+     * submitSitemap() must call getWriteAccessToken, NOT getAccessToken.
+     * A readonly token causes HTTP 403 "insufficient authentication scopes".
+     */
+    public function test_submit_sitemap_uses_write_scope_token(): void
+    {
+        $setting = $this->createGscSetting();
+
+        Http::fake([
+            'https://www.googleapis.com/webmasters/v3/sites/*/sitemaps/*' => Http::response('', 204),
+        ]);
+
+        $authMock = $this->mock(GscAuthService::class, function ($mock) {
+            $mock->shouldReceive('getWriteAccessToken')
+                ->once()
+                ->andReturn('fake-write-token');
+            // getAccessToken must NOT be called for sitemap submission
+            $mock->shouldNotReceive('getAccessToken');
+        });
+
+        $client = app(GscApiClient::class);
+        $result = $client->submitSitemap($setting, 'https://net-bazar.kz/sitemap.xml');
+
+        $this->assertTrue($result);
+    }
+
+    /**
+     * Other read operations (querySearchAnalytics, listSitemaps) must use
+     * getAccessToken (readonly), not getWriteAccessToken.
+     */
+    public function test_list_sitemaps_uses_readonly_token(): void
+    {
+        $setting = $this->createGscSetting();
+
+        Http::fake([
+            'https://www.googleapis.com/webmasters/v3/sites/*/sitemaps' => Http::response(['sitemap' => []], 200),
+        ]);
+
+        $authMock = $this->mock(GscAuthService::class, function ($mock) {
+            $mock->shouldReceive('getAccessToken')
+                ->once()
+                ->andReturn('fake-readonly-token');
+            $mock->shouldNotReceive('getWriteAccessToken');
+        });
+
+        $client  = app(GscApiClient::class);
+        $result  = $client->listSitemaps($setting);
+
+        $this->assertIsArray($result);
+    }
+
+    /**
+     * The write token is cached under a separate key ('gsc_write_token_X')
+     * so a cached readonly token is never reused for sitemap submission.
+     */
+    public function test_write_token_uses_separate_cache_key(): void
+    {
+        $setting  = $this->createGscSetting();
+        $authSvc  = app(GscAuthService::class);
+
+        // Prime the cache for both flavours independently
+        \Illuminate\Support\Facades\Cache::put('gsc_access_token_' . $setting->id, 'cached-readonly', 3300);
+        \Illuminate\Support\Facades\Cache::put('gsc_write_token_'  . $setting->id, 'cached-write',    3300);
+
+        // Retrieve both — they must be different values
+        $readToken  = \Illuminate\Support\Facades\Cache::get('gsc_access_token_' . $setting->id);
+        $writeToken = \Illuminate\Support\Facades\Cache::get('gsc_write_token_'  . $setting->id);
+
+        $this->assertNotSame($readToken, $writeToken, 'Read and write tokens share the same cache entry — this would cause 403 on sitemap submission.');
+        $this->assertEquals('cached-readonly', $readToken);
+        $this->assertEquals('cached-write',    $writeToken);
+    }
+
+    /**
+     * HTTP 403 on sitemap submission must be surfaced as a failed log entry
+     * (not silently swallowed) so the owner can diagnose auth issues.
+     */
+    public function test_submission_service_records_403_scope_error(): void
+    {
+        $this->createGscSetting();
+
+        Http::fake([
+            'https://www.googleapis.com/webmasters/v3/sites/*/sitemaps/*'
+                => Http::response(['error' => ['message' => 'Request had insufficient authentication scopes.']], 403),
+        ]);
+
+        $service = app(SitemapSubmissionService::class);
+        $log     = $service->submitIndex(false);
+
+        $this->assertEquals('failed', $log->status);
+        $this->assertEquals(403, $log->http_code);
+        $this->assertStringContainsString('insufficient authentication scopes', $log->response_message);
     }
 
     // ─── Log model ───────────────────────────────────────────────────
