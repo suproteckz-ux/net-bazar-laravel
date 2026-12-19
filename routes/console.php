@@ -53,6 +53,76 @@ Schedule::command('gsc:sync-incremental')
     ->withoutOverlapping(60)
     ->runInBackground();
 
+// Primary SEO discovery — dispatches GenerateProductSeoJob for products without SEO.
+// Runs once daily at 00:30. The job itself respects daily_primary_limit from settings.
+// withoutOverlapping(10) prevents double-runs if the previous cycle hangs.
+Schedule::call(function () {
+    try {
+        $s = \App\Models\AutopilotSetting::current();
+        if (!$s->primary_seo_enabled) return;
+        \App\Jobs\DiscoverProductsForPrimarySeoJob::dispatch(true);
+    } catch (\Throwable) {}
+})->dailyAt('00:30')
+  ->name('primary-seo-discovery-trigger')
+  ->withoutOverlapping(10);
+
+// New product detection — hourly scan for products imported in the last 2 hours.
+// Runs only when new_products_enabled is set.
+Schedule::call(function () {
+    try {
+        $s = \App\Models\AutopilotSetting::current();
+        if (!$s->new_products_enabled) return;
+        \App\Jobs\DetectNewProductsJob::dispatch();
+    } catch (\Throwable) {}
+})->hourly()
+  ->name('new-product-seo-trigger')
+  ->withoutOverlapping(5);
+
+// Technical SEO audit — daily at the configured time (default 04:00).
+Schedule::call(function () {
+    try {
+        $s = \App\Models\AutopilotSetting::current();
+        $time = $s->tech_audit_time ?? '04:00';
+        if (now()->format('H:i') !== $time) return;
+        \App\Jobs\RunTechnicalSeoAuditJob::dispatch(true);
+    } catch (\Throwable) {}
+})->everyMinute()
+  ->name('tech-seo-audit-trigger')
+  ->withoutOverlapping(2);
+
+// Sitemap submission to GSC — weekly on the configured day+time (default Monday 01:30).
+Schedule::call(function () {
+    try {
+        $s = \App\Models\AutopilotSetting::current();
+        if (!$s->sitemap_auto_submit) return;
+        $dayMap    = ['monday'=>1,'tuesday'=>2,'wednesday'=>3,'thursday'=>4,'friday'=>5,'saturday'=>6,'sunday'=>0];
+        $targetDay = $dayMap[$s->sitemap_submit_day ?? 'monday'] ?? 1;
+        if (now()->dayOfWeek !== $targetDay) return;
+        if (now()->format('H:i') !== ($s->sitemap_submit_time ?? '01:30')) return;
+        \App\Jobs\SubmitSitemapToGscJob::dispatch(true);
+    } catch (\Throwable) {}
+})->everyMinute()
+  ->name('sitemap-submit-trigger')
+  ->withoutOverlapping(2);
+
+// Stale SEO job recovery — hourly check for jobs stuck in the queue for >2 hours.
+// Resets abandoned batches so they don't block future runs.
+Schedule::call(function () {
+    try {
+        // Reset running batches that have been stuck for > 2 hours
+        \App\Models\SeoGenerationBatch::where('status', 'running')
+            ->where('started_at', '<', now()->subHours(2))
+            ->update(['status' => 'failed']);
+
+        // Also reset primary discovery runs stuck running
+        \App\Models\PrimarySeodiscoveryRun::where('status', 'running')
+            ->where('started_at', '<', now()->subHours(2))
+            ->update(['status' => 'failed', 'error_message' => 'Автоматически завершено: зависание > 2 ч.']);
+    } catch (\Throwable) {}
+})->hourly()
+  ->name('seo-stale-job-recovery')
+  ->withoutOverlapping(5);
+
 // Monthly ZIP report cleanup — keeps 4 latest, soft-deletes older files.
 // Runs at 04:00 on the 1st of each month; withoutOverlapping(5) prevents double-runs.
 Schedule::command('autopilot:prune-reports')

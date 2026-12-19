@@ -3,10 +3,13 @@
 namespace App\Filament\Pages;
 
 use App\Jobs\SyncGscDataJob;
+use App\Jobs\SubmitSitemapToGscJob;
 use App\Models\GscSetting;
 use App\Models\GscSyncLog;
+use App\Models\SitemapSubmissionLog;
 use App\Services\Gsc\GscApiClient;
 use App\Services\Gsc\GscAuthService;
+use App\Services\Gsc\SitemapSubmissionService;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Textarea;
@@ -91,6 +94,40 @@ class GscSettings extends Page
                 ])
                 ->columns(2),
 
+            Section::make('Журнал отправок sitemap')
+                ->schema([
+                    Placeholder::make('sitemap_submission_log')
+                        ->label('Последние отправки')
+                        ->content(function (): HtmlString {
+                            $logs = SitemapSubmissionLog::orderByDesc('created_at')->limit(5)->get();
+                            if ($logs->isEmpty()) {
+                                return new HtmlString('<span class="text-sm text-gray-400">Отправок не было.</span>');
+                            }
+                            $rows = '';
+                            foreach ($logs as $log) {
+                                $color = match($log->status) {
+                                    'submitted' => '#22c55e',
+                                    'failed'    => '#ef4444',
+                                    default     => '#9ca3af',
+                                };
+                                $dt   = $log->submitted_at ? $log->submitted_at->format('d.m.Y H:i') : $log->created_at->format('d.m.Y H:i');
+                                $auto = $log->is_auto ? ' (авто)' : ' (вручную)';
+                                $code = $log->http_code ? " HTTP {$log->http_code}" : '';
+                                $rows .= '<tr>'
+                                    . '<td style="padding:3px 8px;color:' . $color . ';">' . e(strtoupper($log->status)) . '</td>'
+                                    . '<td style="padding:3px 8px;font-size:12px;">' . e($dt . $auto) . '</td>'
+                                    . '<td style="padding:3px 8px;font-size:12px;color:#9ca3af;">' . e($code . ' ' . ($log->response_message ?? '')) . '</td>'
+                                    . '</tr>';
+                            }
+                            return new HtmlString('<table style="width:100%;border-collapse:collapse;font-size:13px;">'
+                                . '<thead><tr><th style="text-align:left;padding:3px 8px;color:#6b7280;">Статус</th>'
+                                . '<th style="text-align:left;padding:3px 8px;color:#6b7280;">Дата</th>'
+                                . '<th style="text-align:left;padding:3px 8px;color:#6b7280;">Ответ</th></tr></thead>'
+                                . '<tbody>' . $rows . '</tbody></table>');
+                        })
+                        ->columnSpanFull(),
+                ]),
+
             Section::make('Статус синхронизации')
                 ->schema([
                     Placeholder::make('sync_status')
@@ -169,6 +206,26 @@ class GscSettings extends Page
                     }
                     SyncGscDataJob::dispatch($setting->id, 'initial')->onQueue('default');
                     Notification::make()->title('Полный импорт поставлен в очередь')->success()->send();
+                }),
+
+            Action::make('submit_sitemap')
+                ->label('Отправить sitemap в Google')
+                ->icon('heroicon-o-paper-airplane')
+                ->color('success')
+                ->requiresConfirmation()
+                ->modalHeading('Отправить sitemap.xml в Google Search Console?')
+                ->modalDescription('Отправит sitemap.xml в GSC через API. Не гарантирует немедленную индексацию. Результат появится в журнале отправок.')
+                ->action(function (): void {
+                    $setting = GscSetting::first();
+                    if (!$setting || !$setting->hasKey()) {
+                        Notification::make()->title('Ключ GSC не настроен')->warning()->send();
+                        return;
+                    }
+                    SubmitSitemapToGscJob::dispatch(false)->onQueue('default');
+                    Notification::make()
+                        ->title('Отправка поставлена в очередь')
+                        ->body('Результат появится в журнале ниже через несколько секунд.')
+                        ->success()->send();
                 }),
         ];
     }

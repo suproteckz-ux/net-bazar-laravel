@@ -242,7 +242,7 @@ class SeoOpportunityAnalyzer
                  SUM(impressions * position) / NULLIF(SUM(impressions), 0) as avg_position'
             )
             ->orderByDesc('impressions_28d')
-            ->limit(500)
+            ->limit(2000)
             ->get();
     }
 

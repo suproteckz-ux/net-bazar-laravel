@@ -72,6 +72,48 @@ class GscApiClient
         return $response->json('inspectionResult') ?? [];
     }
 
+    /**
+     * Submit (or re-submit) a sitemap to Google Search Console.
+     * Endpoint: PUT /sites/{siteUrl}/sitemaps/{feedpath}
+     * Returns true on success, throws on error.
+     */
+    public function submitSitemap(GscSetting $setting, string $sitemapUrl): bool
+    {
+        $token    = $this->auth->getAccessToken($setting);
+        $siteUrl  = rawurlencode($setting->site_url);
+        $feedPath = rawurlencode($sitemapUrl);
+
+        $response = Http::withToken($token)
+            ->timeout(15)
+            ->put(self::BASE_URL . "/sites/{$siteUrl}/sitemaps/{$feedPath}");
+
+        // GSC returns 204 No Content on success
+        if ($response->status() === 204 || $response->successful()) {
+            return true;
+        }
+
+        $error = $response->json('error.message') ?? $response->body();
+        throw new \RuntimeException("GSC sitemap submit error: {$error} (HTTP {$response->status()})");
+    }
+
+    /**
+     * Get the status of a previously submitted sitemap.
+     */
+    public function getSitemapStatus(GscSetting $setting, string $sitemapUrl): array
+    {
+        $token    = $this->auth->getAccessToken($setting);
+        $siteUrl  = rawurlencode($setting->site_url);
+        $feedPath = rawurlencode($sitemapUrl);
+
+        $response = Http::withToken($token)
+            ->timeout(15)
+            ->get(self::BASE_URL . "/sites/{$siteUrl}/sitemaps/{$feedPath}");
+
+        $this->assertSuccess($response, 'sitemaps/get');
+
+        return $response->json() ?? [];
+    }
+
     private function assertSuccess(Response $response, string $endpoint): void
     {
         if (!$response->successful()) {

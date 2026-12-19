@@ -50,7 +50,7 @@ class AutopilotTest extends TestCase
         $this->assertFalse($s->is_enabled);
         $this->assertEquals('03:00', $s->run_time);
         $this->assertEquals(28, $s->analysis_period_days);
-        $this->assertEquals(5, $s->max_pages_per_day);
+        $this->assertEquals(50, $s->max_pages_per_day); // NB-SEO-06: increased from 5 to 50
     }
 
     public function test_autopilot_setting_resolved_model_falls_back_to_seo_ai_setting(): void

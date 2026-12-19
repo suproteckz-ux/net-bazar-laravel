@@ -75,6 +75,22 @@ class SeoAutopilot extends Page
     public string $monthly_budget_usd        = '';
     public string $max_cost_per_optimization = '0.05';
 
+    // Primary SEO pipeline
+    public bool   $primary_seo_enabled      = false;
+    public int    $daily_primary_limit      = 500;
+    public bool   $primary_seo_auto_publish = true;
+    public bool   $new_products_enabled     = false;
+    public int    $batch_size               = 50;
+
+    // Sitemap scheduling
+    public string $sitemap_update_time      = '01:00';
+    public string $sitemap_submit_day       = 'monday';
+    public string $sitemap_submit_time      = '01:30';
+    public bool   $sitemap_auto_submit      = false;
+
+    // Technical SEO audit scheduling
+    public string $tech_audit_time          = '04:00';
+
     // Weekly report
     public bool   $weekly_report_enabled     = true;
     public string $weekly_report_day         = 'sunday';
@@ -124,6 +140,22 @@ class SeoAutopilot extends Page
             $this->weekly_report_day         = $s->weekly_report_day ?? 'sunday';
             $this->weekly_report_time        = $s->weekly_report_time ?? '03:00';
             $this->system_prompt_autopilot   = $s->system_prompt_autopilot ?? '';
+
+            // Primary SEO pipeline
+            $this->primary_seo_enabled      = (bool) ($s->primary_seo_enabled ?? false);
+            $this->daily_primary_limit      = (int) ($s->daily_primary_limit ?? 500);
+            $this->primary_seo_auto_publish = (bool) ($s->primary_seo_auto_publish ?? true);
+            $this->new_products_enabled     = (bool) ($s->new_products_enabled ?? false);
+            $this->batch_size               = (int) ($s->batch_size ?? 50);
+
+            // Sitemap
+            $this->sitemap_update_time      = $s->sitemap_update_time ?? '01:00';
+            $this->sitemap_submit_day       = $s->sitemap_submit_day ?? 'monday';
+            $this->sitemap_submit_time      = $s->sitemap_submit_time ?? '01:30';
+            $this->sitemap_auto_submit      = (bool) ($s->sitemap_auto_submit ?? false);
+
+            // Tech audit
+            $this->tech_audit_time          = $s->tech_audit_time ?? '04:00';
         } catch (\Throwable) {}
 
         $this->report_to   = now()->subDay()->format('Y-m-d');
@@ -149,7 +181,7 @@ class SeoAutopilot extends Page
             'position_growth_min'       => $this->position_growth_min,
             'position_growth_max'       => $this->position_growth_max,
             'decline_check_weeks'       => $this->decline_check_weeks,
-            'max_pages_per_day'         => max(1, min(20, $this->max_pages_per_day)),
+            'max_pages_per_day'         => max(1, min(500, $this->max_pages_per_day)),
             'min_days_between_changes'  => max(7, $this->min_days_between_changes),
             'protect_successful_pages'  => $this->protect_successful_pages,
             'optimize_products'         => $this->optimize_products,
@@ -168,6 +200,19 @@ class SeoAutopilot extends Page
             'weekly_report_day'         => $this->weekly_report_day,
             'weekly_report_time'        => $this->weekly_report_time,
             'system_prompt_autopilot'   => $this->system_prompt_autopilot ?: null,
+            // Primary SEO pipeline
+            'primary_seo_enabled'       => $this->primary_seo_enabled,
+            'daily_primary_limit'       => max(1, min(1000, $this->daily_primary_limit)),
+            'primary_seo_auto_publish'  => $this->primary_seo_auto_publish,
+            'new_products_enabled'      => $this->new_products_enabled,
+            'batch_size'                => max(1, min(200, $this->batch_size)),
+            // Sitemap
+            'sitemap_update_time'       => $this->sitemap_update_time,
+            'sitemap_submit_day'        => $this->sitemap_submit_day,
+            'sitemap_submit_time'       => $this->sitemap_submit_time,
+            'sitemap_auto_submit'       => $this->sitemap_auto_submit,
+            // Tech audit
+            'tech_audit_time'           => $this->tech_audit_time,
         ]);
 
         // Lock baseline when autopilot is first enabled
@@ -339,6 +384,51 @@ class SeoAutopilot extends Page
         }
     }
 
+    /** Run primary SEO discovery manually. */
+    public function runPrimarySeo(): void
+    {
+        \App\Jobs\DiscoverProductsForPrimarySeoJob::dispatch(false);
+        Notification::make()->title('Первичный SEO-пайплайн запущен')
+            ->body('Задание поставлено в очередь. Товары без SEO будут обработаны.')->success()->send();
+    }
+
+    /** Run new product detection manually. */
+    public function runNewProductDetection(): void
+    {
+        \App\Jobs\DetectNewProductsJob::dispatch();
+        Notification::make()->title('Поиск новых товаров запущен')
+            ->body('Задание поставлено в очередь.')->success()->send();
+    }
+
+    /** Run technical SEO audit manually. */
+    public function runTechnicalAudit(): void
+    {
+        \App\Jobs\RunTechnicalSeoAuditJob::dispatch(false);
+        Notification::make()->title('Технический SEO-аудит запущен')
+            ->body('Результаты появятся в разделе «Технический аудит».')->success()->send();
+    }
+
+    /** Flush sitemap cache (force refresh). */
+    public function refreshSitemap(): void
+    {
+        try {
+            \App\Http\Controllers\SitemapController::forgetProductCache();
+            Notification::make()->title('Кэш sitemap сброшен')
+                ->body('Следующий запрос к sitemap.xml сформирует свежие данные.')->success()->send();
+        } catch (\Throwable $e) {
+            Notification::make()->title('Ошибка сброса кэша')
+                ->body(mb_substr($e->getMessage(), 0, 200))->danger()->send();
+        }
+    }
+
+    /** Submit sitemap to Google Search Console. */
+    public function submitSitemapToGoogle(): void
+    {
+        \App\Jobs\SubmitSitemapToGscJob::dispatch(false);
+        Notification::make()->title('Отправка sitemap в Google')
+            ->body('Задание поставлено в очередь. Результат появится в журнале отправок.')->success()->send();
+    }
+
     // ─── Content schema ──────────────────────────────────────────────
 
     public function content(Schema $schema): Schema
@@ -379,13 +469,15 @@ class SeoAutopilot extends Page
                     Grid::make(2)->schema([
 
                         // ─ General ───────────────────────────────────
-                        Section::make('Основные')->schema([
+                        Section::make('Основные (GSC-автопилот)')->schema([
                             Toggle::make('is_enabled')->label('Включён'),
                             TextInput::make('run_time')->label('Время запуска (HH:MM)'),
                             Select::make('analysis_period_days')->label('Период анализа (дней)')
                                 ->options([7=>'7',14=>'14',28=>'28',60=>'60',90=>'90'])->native(false),
-                            TextInput::make('max_pages_per_day')->label('Макс. страниц в сутки')->numeric()
-                                ->minValue(1)->maxValue(20),
+                            TextInput::make('max_pages_per_day')
+                                ->label('Макс. GSC-оптимизаций в сутки')
+                                ->helperText('Лимит для GSC-автопилота. Рекомендуется: 50–100.')
+                                ->numeric()->minValue(1)->maxValue(500),
                             TextInput::make('min_days_between_changes')->label('Мин. дней между изменениями')->numeric(),
                             Toggle::make('protect_successful_pages')->label('Защищать успешные страницы'),
                             Toggle::make('optimize_products')->label('Оптимизировать товары'),
@@ -460,16 +552,94 @@ class SeoAutopilot extends Page
                             ->rows(8),
                     ]),
 
+                    // ─ Primary SEO pipeline ───────────────────────────
+                    Section::make('Первичное SEO каталога')->schema([
+                        Grid::make(3)->schema([
+                            Toggle::make('primary_seo_enabled')
+                                ->label('Первичный пайплайн')
+                                ->helperText('Автоматически находить товары без SEO и ставить в очередь.'),
+                            Toggle::make('new_products_enabled')
+                                ->label('SEO новых товаров')
+                                ->helperText('Ежечасно обнаруживать новые импортированные товары.'),
+                            Toggle::make('primary_seo_auto_publish')
+                                ->label('Автопубликация первичного SEO'),
+                        ]),
+                        Grid::make(3)->schema([
+                            TextInput::make('daily_primary_limit')
+                                ->label('Лимит генерации в сутки')
+                                ->helperText('Рекомендуется: 500. Безопасно до 1000.')
+                                ->numeric()->minValue(1)->maxValue(1000),
+                            TextInput::make('batch_size')
+                                ->label('Размер пакета')
+                                ->helperText('Товаров за один чанк (рекомендуется: 50).')
+                                ->numeric()->minValue(1)->maxValue(200),
+                        ]),
+                    ]),
+
+                    // ─ Sitemap & Technical audit ─────────────────────
+                    Section::make('Sitemap и технический аудит')->schema([
+                        Grid::make(3)->schema([
+                            Toggle::make('sitemap_auto_submit')
+                                ->label('Еженедельная отправка sitemap в Google')
+                                ->helperText('Требует настроенного GSC.'),
+                        ]),
+                        Grid::make(4)->schema([
+                            TextInput::make('sitemap_update_time')
+                                ->label('Время обновления sitemap (HH:MM)'),
+                            Select::make('sitemap_submit_day')->label('День отправки')
+                                ->options([
+                                    'monday'=>'Понедельник','tuesday'=>'Вторник',
+                                    'wednesday'=>'Среда','thursday'=>'Четверг',
+                                    'friday'=>'Пятница','saturday'=>'Суббота','sunday'=>'Воскресенье',
+                                ])->native(false),
+                            TextInput::make('sitemap_submit_time')
+                                ->label('Время отправки (HH:MM)'),
+                            TextInput::make('tech_audit_time')
+                                ->label('Время техаудита (HH:MM)'),
+                        ]),
+                    ]),
+
                     // ─ Save button ────────────────────────────────────
                     Placeholder::make('save_btn')->hiddenLabel()->content(fn () => new HtmlString(
                         '<button wire:click="save" class="filament-btn-primary px-4 py-2 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-500">'
                         . 'Сохранить настройки</button>'
                     )),
                 ]),
+
+            // ─── Manual actions ───────────────────────────────────────
+            Section::make('Ручной запуск')
+                ->collapsible()->collapsed()
+                ->schema([
+                    Placeholder::make('manual_actions')->hiddenLabel()
+                        ->content(fn () => $this->renderManualActions()),
+                ]),
         ]);
     }
 
     // ─── Render helpers ──────────────────────────────────────────────
+
+    private function renderManualActions(): HtmlString
+    {
+        $btn = fn (string $action, string $label, string $color = '#3b82f6') =>
+            '<button wire:click="' . $action . '" class="px-3 py-2 rounded text-white text-sm font-medium" '
+            . 'style="background:' . $color . ';border:none;cursor:pointer;margin:4px 4px 4px 0;">'
+            . e($label) . '</button>';
+
+        $html = '<div style="display:flex;flex-wrap:wrap;gap:4px;padding:8px 0;">';
+        $html .= $btn('runNow', 'GSC-автопилот', '#3b82f6');
+        $html .= $btn('runPrimarySeo', 'Первичное SEO', '#7c3aed');
+        $html .= $btn('runNewProductDetection', 'SEO новых товаров', '#0891b2');
+        $html .= $btn('runTechnicalAudit', 'Технический аудит', '#059669');
+        $html .= $btn('refreshSitemap', 'Обновить sitemap', '#d97706');
+        $html .= $btn('submitSitemapToGoogle', 'Отправить в Google', '#dc2626');
+        $html .= $btn('dryRun', 'Предварительный анализ', '#6b7280');
+        $html .= '</div>'
+            . '<p style="font-size:11px;color:#9ca3af;margin-top:4px;">'
+            . 'Все операции ставятся в очередь. Дублирование предотвращается через uniqueId. '
+            . 'Не нажимать несколько раз подряд — повторные нажатия будут проигнорированы очередью.</p>';
+
+        return new HtmlString($html);
+    }
 
     private function renderKpiRow(): HtmlString
     {
