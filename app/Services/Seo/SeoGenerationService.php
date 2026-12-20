@@ -366,6 +366,20 @@ class SeoGenerationService
             return ManualCategory::findOrFail($categoryId);
         }
 
+        // If a non-blocking draft already exists, publish it instead of calling AI again.
+        // This avoids wasting quota when autopilot re-discovers a category that already has
+        // a ready draft but was not auto-published (e.g. auto_publish was off at generation time).
+        if (!$overwritePublished
+            && !empty($category->draft_seo_title)
+            && !$category->has_blocking_warnings
+        ) {
+            Log::info("Manual category {$categoryId}: publishing existing draft without AI call.");
+            if ($this->autoPublishCategoriesEnabled()) {
+                $this->publishManualCategoryDraft($categoryId);
+            }
+            return ManualCategory::findOrFail($categoryId);
+        }
+
         // Product IDs for this category and active children
         $childIds = DB::table('manual_categories')
             ->where('parent_id', $categoryId)

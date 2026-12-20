@@ -6,6 +6,7 @@ use App\Jobs\GenerateManualCategorySeoJob;
 use App\Models\AutopilotSetting;
 use App\Models\SeoGenerationBatch;
 use App\Services\Seo\PrimarySeoPipelineService;
+use App\Services\Seo\SeoGenerationService;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Placeholder;
 use Filament\Notifications\Notification;
@@ -14,6 +15,7 @@ use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Support\Enums\Width;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\HtmlString;
 
 class ManualCategorySeoPage extends Page
@@ -37,6 +39,84 @@ class ManualCategorySeoPage extends Page
     protected function getHeaderActions(): array
     {
         return [
+            Action::make('publish_all_drafts')
+                ->label('Опубликовать все готовые черновики')
+                ->icon('heroicon-o-check-circle')
+                ->color('success')
+                ->requiresConfirmation()
+                ->modalHeading('Массовая публикация черновиков SEO')
+                ->modalDescription(
+                    'Все готовые AI-черновики без блокирующих предупреждений будут опубликованы немедленно. ' .
+                    'Платные AI-запросы не выполняются. Черновики с блокирующими ошибками будут пропущены.'
+                )
+                ->action(function (): void {
+                    try {
+                        $drafts = DB::table('manual_categories')
+                            ->where('is_active', true)
+                            ->whereNotNull('draft_seo_title')
+                            ->where('draft_seo_title', '!=', '')
+                            ->where('seo_status', '!=', 'published')
+                            ->select('id', 'name', 'has_blocking_warnings')
+                            ->orderBy('id')
+                            ->get();
+
+                        if ($drafts->isEmpty()) {
+                            Notification::make()
+                                ->title('Нет готовых черновиков')
+                                ->body('Все категории уже опубликованы или черновики отсутствуют.')
+                                ->info()
+                                ->send();
+                            return;
+                        }
+
+                        $service   = app(SeoGenerationService::class);
+                        $published = 0;
+                        $skipped   = [];
+
+                        foreach ($drafts as $cat) {
+                            if ($cat->has_blocking_warnings) {
+                                $skipped[] = $cat->name . ': блокирующие предупреждения AI';
+                                continue;
+                            }
+                            try {
+                                $service->publishManualCategoryDraft((int) $cat->id);
+                                Log::info('ManualCategorySeoPage: published draft', [
+                                    'category_id' => $cat->id,
+                                    'name'        => $cat->name,
+                                    'by'          => auth()->user()?->email ?? 'admin',
+                                ]);
+                                $published++;
+                            } catch (\Throwable $e) {
+                                $skipped[] = $cat->name . ': ' . $e->getMessage();
+                                Log::warning('ManualCategorySeoPage: publish failed', [
+                                    'category_id' => $cat->id,
+                                    'error'       => $e->getMessage(),
+                                ]);
+                            }
+                        }
+
+                        $body = "Опубликовано: {$published}.";
+                        if (!empty($skipped)) {
+                            $body .= ' Пропущено: ' . count($skipped) . '.';
+                            if (count($skipped) <= 10) {
+                                $body .= "\n" . implode("\n", $skipped);
+                            }
+                        }
+
+                        Notification::make()
+                            ->title($published > 0 ? 'Публикация завершена' : 'Ничего не опубликовано')
+                            ->body($body)
+                            ->color($published > 0 ? 'success' : 'warning')
+                            ->send();
+                    } catch (\Throwable $e) {
+                        Notification::make()
+                            ->title('Ошибка публикации')
+                            ->body($e->getMessage())
+                            ->danger()
+                            ->send();
+                    }
+                }),
+
             Action::make('generate_missing')
                 ->label('Генерировать SEO для категорий без SEO')
                 ->icon('heroicon-o-sparkles')
