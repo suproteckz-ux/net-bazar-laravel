@@ -26,8 +26,8 @@ class SearchAnalytics extends Page
     protected Width|string|null $maxContentWidth = Width::Full;
 
     public string $period   = '28';
-    public string $dateFrom = '';
-    public string $dateTo   = '';
+    public ?string $dateFrom = '';
+    public ?string $dateTo   = '';
 
     // ── Page metadata ────────────────────────────────────────────────────────
 
@@ -42,59 +42,36 @@ class SearchAnalytics extends Page
 
     public function mount(): void
     {
-        $this->applyPeriod(dispatch: false);
-    }
-
-    public function applyPeriod(bool $dispatch = true): void
-    {
-        if ($this->period === 'custom') {
-            if ($dispatch && $this->dateFrom && $this->dateTo) {
-                $this->dispatch('gscPeriodChanged', dateFrom: $this->dateFrom, dateTo: $this->dateTo);
-            }
-            return;
-        }
-
-        if ($this->period === 'all') {
-            $setting = GscSetting::active();
-            if ($setting) {
-                try {
-                    $this->dateFrom = DB::table('gsc_daily_stats')->where('gsc_setting_id', $setting->id)->min('date')
-                        ?? now()->subMonths(16)->toDateString();
-                    $this->dateTo   = DB::table('gsc_daily_stats')->where('gsc_setting_id', $setting->id)->max('date')
-                        ?? now()->subDays(2)->toDateString();
-                } catch (\Throwable) {
-                    $this->dateFrom = now()->subMonths(16)->toDateString();
-                    $this->dateTo   = now()->subDays(2)->toDateString();
-                }
-            }
-        } else {
-            $days = max(1, (int) $this->period);
-            $this->dateTo   = now()->subDays(2)->toDateString();
-            $this->dateFrom = now()->subDays($days + 1)->toDateString();
-        }
-
-        if ($dispatch) {
-            $this->dispatch('gscPeriodChanged', dateFrom: $this->dateFrom, dateTo: $this->dateTo);
-        }
+        $this->applyPeriod();
     }
 
     public function updatedPeriod(): void
     {
-        $this->applyPeriod(dispatch: true);
+        $this->applyPeriod();
     }
 
-    public function updatedDateFrom(): void
+    private function applyPeriod(): void
     {
-        if ($this->period === 'custom' && $this->dateFrom && $this->dateTo) {
-            $this->dispatch('gscPeriodChanged', dateFrom: $this->dateFrom, dateTo: $this->dateTo);
+        if ($this->period === 'custom') {
+            return;
         }
+
+        $bounds = DB::table('gsc_daily_stats')
+            ->where('gsc_setting_id', GscSetting::active()?->id)
+            ->selectRaw('MIN(date) AS earliest, MAX(date) AS latest')->first();
+        $this->dateTo = $bounds->latest ?? now()->subDays(2)->toDateString();
+        $days = in_array($this->period, ['7','28','90','180','365'], true) ? (int) $this->period : 28;
+        $this->dateFrom = $this->period === 'all'
+            ? ($bounds->earliest ?? $this->dateTo)
+            : Carbon::parse($this->dateTo)->subDays($days - 1)->toDateString();
     }
 
-    public function updatedDateTo(): void
+    private function validRange(): bool
     {
-        if ($this->period === 'custom' && $this->dateFrom && $this->dateTo) {
-            $this->dispatch('gscPeriodChanged', dateFrom: $this->dateFrom, dateTo: $this->dateTo);
-        }
+        return validator(['start' => $this->dateFrom, 'end' => $this->dateTo], [
+            'start' => 'required|date_format:Y-m-d',
+            'end' => 'required|date_format:Y-m-d|after_or_equal:start',
+        ])->passes();
     }
 
     // ── Page content ─────────────────────────────────────────────────────────
@@ -135,37 +112,37 @@ class SearchAnalytics extends Page
                             'custom' => 'Произвольный',
                         ])
                         ->default('28')
-                        ->live()
-                        ->afterStateUpdated(fn () => $this->applyPeriod()),
+                        ->live(),
                     DatePicker::make('dateFrom')
                         ->label('С')
                         ->hidden(fn () => $this->period !== 'custom')
-                        ->live()
-                        ->afterStateUpdated(fn () => $this->updatedDateFrom()),
+                        ->live(),
                     DatePicker::make('dateTo')
                         ->label('По')
                         ->hidden(fn () => $this->period !== 'custom')
-                        ->live()
-                        ->afterStateUpdated(fn () => $this->updatedDateTo()),
+                        ->live(),
                     \Filament\Forms\Components\Placeholder::make('period_info')
                         ->hiddenLabel()
-                        ->content(fn () => $this->renderStatusBar($setting))
+                        ->content(fn () => $this->validRange() ? $this->renderStatusBar($setting) : 'Укажите обе даты в правильном порядке')
                         ->columnSpanFull(),
                 ])
                 ->columns(4),
 
             // 2. KPI stats (inline Livewire component — renders after period selector)
             SchemaLivewire::make(GscStatsWidget::class, $widgetData)
-                ->key('gsc-stats-widget')
+                ->visible(fn () => $this->validRange())
+                ->key(fn () => 'gsc-stats-widget-'.$this->dateFrom.'-'.$this->dateTo)
                 ->columnSpanFull(),
 
-            // 3. Chart (inline Livewire component — no polling, updates via event)
+            // 3. Chart (inline Livewire component — remount with the same range as KPI)
             SchemaLivewire::make(GscClicksChartWidget::class, $widgetData)
-                ->key('gsc-chart-widget')
+                ->visible(fn () => $this->validRange())
+                ->key(fn () => 'gsc-chart-widget-'.$this->dateFrom.'-'.$this->dateTo)
                 ->columnSpanFull(),
 
             // 4. Data tabs
             Tabs::make('analytics_tabs')
+                ->visible(fn () => $this->validRange())
                 ->tabs([
                     Tabs\Tab::make('Запросы')
                         ->schema([
@@ -238,7 +215,7 @@ class SearchAnalytics extends Page
         }
 
         $syncText = $lastSync
-            ? Carbon::parse($lastSync->completed_at)->format('d.m.Y H:i')
+            ? Carbon::parse($lastSync->completed_at)->timezone('Asia/Almaty')->format('d.m.Y H:i').' Алматы (UTC+5)'
               . ' (' . ($lastSync->type === 'initial' ? 'полный' : 'инкрем.') . ')'
               . ', ' . number_format((int)$lastSync->rows_imported, 0, '.', ' ') . ' стр.'
             : 'нет данных';
