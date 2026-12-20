@@ -48,6 +48,14 @@ class ManualCategorySeoPage extends Page
                     try {
                         $service = new PrimarySeoPipelineService();
                         $run = $service->runManualCategoryDiscovery(false);
+                        if ($run->status === 'failed') {
+                            Notification::make()
+                                ->title('Ошибка генерации')
+                                ->body($run->error_message ?? 'Неизвестная ошибка. Проверьте логи.')
+                                ->danger()
+                                ->send();
+                            return;
+                        }
                         Notification::make()
                             ->title('Задания поставлены в очередь')
                             ->body("Найдено: {$run->found}. Поставлено в очередь: {$run->dispatched}.")
@@ -76,13 +84,14 @@ class ManualCategorySeoPage extends Page
                             ->pluck('id')
                             ->toArray();
 
-                        $limit = (int) (AutopilotSetting::current()->daily_primary_limit ?? 500);
+                        $limit      = (int) (AutopilotSetting::current()->daily_primary_limit ?? 500);
+                        $toDispatch = min(count($categories), $limit);
 
                         $batch = SeoGenerationBatch::create([
                             'type'            => 'manual_category_pipeline',
                             'status'          => 'running',
-                            'pilot_limit'     => min(count($categories), $limit),
-                            'total_items'     => count($categories),
+                            'pilot_limit'     => null,
+                            'total_items'     => $toDispatch,
                             'success_count'   => 0,
                             'skipped_count'   => 0,
                             'error_count'     => 0,
@@ -92,7 +101,7 @@ class ManualCategorySeoPage extends Page
                         ]);
 
                         $dispatched = 0;
-                        foreach (array_slice($categories, 0, $limit) as $catId) {
+                        foreach (array_slice($categories, 0, $toDispatch) as $catId) {
                             GenerateManualCategorySeoJob::dispatch($catId, true, $batch->id)->onQueue('default');
                             $dispatched++;
                         }

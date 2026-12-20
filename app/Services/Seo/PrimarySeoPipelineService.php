@@ -61,7 +61,6 @@ class PrimarySeoPipelineService
                 return $run;
             }
 
-            $batch      = $this->createBatch($remaining);
             $dispatched = 0;
             $skipped    = 0;
             $found      = 0;
@@ -90,6 +89,14 @@ class PrimarySeoPipelineService
                 ->select('p.sku')
                 ->orderBy('p.sku');
 
+            // Count candidates before creating the batch so total_items reflects the
+            // actual number of jobs dispatched, not the daily capacity ceiling.
+            // Prevents batches from staying 'running' forever when candidates < limit
+            // (BUG-02 / NB-SEO-08).
+            $candidateCount   = (clone $query)->count();
+            $actualToDispatch = min($candidateCount, $remaining);
+            $batch            = $actualToDispatch > 0 ? $this->createBatch($actualToDispatch) : null;
+
             $cursor = '';
             while (true) {
                 $rows = (clone $query)
@@ -105,7 +112,7 @@ class PrimarySeoPipelineService
                         $skipped++;
                         continue;
                     }
-                    GenerateProductSeoJob::dispatch($row->sku, false, $batch->id)
+                    GenerateProductSeoJob::dispatch($row->sku, false, $batch?->id)
                         ->onQueue('default');
                     $dispatched++;
                 }
@@ -253,15 +260,16 @@ class PrimarySeoPipelineService
             }
 
             $found      = count($nonEmpty);
+            $toDispatch = min($found, $remaining);
             $dispatched = 0;
-            $skipped    = max(0, $found - $remaining);
+            $skipped    = $found - $toDispatch;
 
-            if ($found > 0) {
+            if ($toDispatch > 0) {
                 $batch = SeoGenerationBatch::create([
                     'type'            => 'manual_category_pipeline',
                     'status'          => 'running',
-                    'pilot_limit'     => min($found, $remaining),
-                    'total_items'     => $found,
+                    'pilot_limit'     => null,       // no auto pilot limit; set via UI if needed
+                    'total_items'     => $toDispatch, // actual jobs dispatched, not capacity
                     'success_count'   => 0,
                     'skipped_count'   => 0,
                     'error_count'     => 0,
@@ -270,7 +278,7 @@ class PrimarySeoPipelineService
                     'started_at'      => now(),
                 ]);
 
-                foreach (array_slice($nonEmpty, 0, $remaining) as $catId) {
+                foreach (array_slice($nonEmpty, 0, $toDispatch) as $catId) {
                     GenerateManualCategorySeoJob::dispatch($catId, false, $batch->id)->onQueue('default');
                     $dispatched++;
                 }
@@ -307,14 +315,16 @@ class PrimarySeoPipelineService
 
     /**
      * Create a SeoGenerationBatch record for tracking this discovery cycle.
+     * $totalItems must be the ACTUAL number of jobs dispatched, not the capacity.
+     * pilot_limit is intentionally null here — it is a manual UI-only feature.
      */
-    private function createBatch(int $limit): SeoGenerationBatch
+    private function createBatch(int $totalItems): SeoGenerationBatch
     {
         return SeoGenerationBatch::create([
             'type'            => 'primary_pipeline',
             'status'          => 'running',
-            'pilot_limit'     => $limit,
-            'total_items'     => $limit,
+            'pilot_limit'     => null,
+            'total_items'     => $totalItems,
             'success_count'   => 0,
             'skipped_count'   => 0,
             'error_count'     => 0,

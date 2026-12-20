@@ -287,4 +287,60 @@ class PrimarySeoPipelineTest extends TestCase
         $job = new DiscoverProductsForPrimarySeoJob(false);
         $this->assertEquals('primary-seo-discovery-' . today()->toDateString(), $job->uniqueId());
     }
+
+    // ─── BUG-02 regression (NB-SEO-08) ───────────────────────────────
+
+    /**
+     * createBatch() used to set total_items = $remaining (capacity).
+     * When candidates < limit the batch stayed 'running' forever.
+     */
+    public function test_discovery_batch_total_items_equals_actual_dispatched(): void
+    {
+        Queue::fake();
+        AutopilotSetting::current()->update(['daily_primary_limit' => 500]);
+
+        // Insert only 2 products into an empty catalog
+        $this->insertProduct('SKU-BATCH-A');
+        $this->insertProduct('SKU-BATCH-B');
+
+        $service = new PrimarySeoPipelineService();
+        $service->runDiscovery(false);
+
+        $batch = \App\Models\SeoGenerationBatch::where('type', 'primary_pipeline')->latest()->first();
+        $this->assertNotNull($batch);
+        $this->assertSame(2, $batch->total_items,
+            'total_items must equal actual dispatched (2), not the daily limit (500)');
+        $this->assertNull($batch->pilot_limit,
+            'Auto-run batches must have null pilot_limit');
+    }
+
+    public function test_discovery_creates_no_batch_when_no_candidates(): void
+    {
+        Queue::fake();
+
+        $service = new PrimarySeoPipelineService();
+        $service->runDiscovery(false);
+
+        $this->assertSame(0, \App\Models\SeoGenerationBatch::count(),
+            'No batch must be created when there are no candidates');
+    }
+
+    public function test_discovery_batch_completes_when_all_jobs_succeed(): void
+    {
+        Queue::fake();
+        $this->insertProduct('SKU-COMP-A');
+        $this->insertProduct('SKU-COMP-B');
+
+        $service = new PrimarySeoPipelineService();
+        $service->runDiscovery(false);
+
+        $batch = \App\Models\SeoGenerationBatch::where('type', 'primary_pipeline')->latest()->first();
+        $this->assertNotNull($batch);
+
+        $batch->incrementSuccess();
+        $batch->incrementSuccess();
+
+        $this->assertSame('completed', $batch->fresh()->status,
+            'Batch must complete (not pause) when all items succeed');
+    }
 }

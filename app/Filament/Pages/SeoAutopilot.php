@@ -601,7 +601,7 @@ class SeoAutopilot extends Page
 
                     // ─ Save button ────────────────────────────────────
                     Placeholder::make('save_btn')->hiddenLabel()->content(fn () => new HtmlString(
-                        '<button wire:click="save" class="filament-btn-primary px-4 py-2 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-500">'
+                        '<button wire:click="save" style="display:inline-flex;align-items:center;padding:9px 20px;border-radius:8px;background:#4f46e5;color:#fff;font-size:14px;font-weight:500;border:none;cursor:pointer;line-height:1.4;">'
                         . 'Сохранить настройки</button>'
                     )),
                 ]),
@@ -621,8 +621,8 @@ class SeoAutopilot extends Page
     private function renderManualActions(): HtmlString
     {
         $btn = fn (string $action, string $label, string $color = '#3b82f6') =>
-            '<button wire:click="' . $action . '" class="px-3 py-2 rounded text-white text-sm font-medium" '
-            . 'style="background:' . $color . ';border:none;cursor:pointer;margin:4px 4px 4px 0;">'
+            '<button wire:click="' . $action . '" '
+            . 'style="display:inline-flex;align-items:center;padding:8px 14px;border-radius:6px;background:' . $color . ';color:#fff;font-size:14px;font-weight:500;border:none;cursor:pointer;margin:4px 4px 4px 0;line-height:1.4;">'
             . e($label) . '</button>';
 
         $html = $this->apThemeStyles()

@@ -52,10 +52,12 @@ class SeoGenerationBatchResource extends Resource
                 Tables\Columns\TextColumn::make('type')
                     ->label('Тип')
                     ->formatStateUsing(fn ($state) => match($state) {
-                        'product'  => 'Товары',
-                        'category' => 'Категории',
-                        'page'     => 'Страницы',
-                        default    => $state,
+                        'product'                  => 'Товары',
+                        'primary_pipeline'         => 'Первичный пайплайн',
+                        'category'                 => 'Kaspi-категории',
+                        'manual_category_pipeline' => 'Ручные категории',
+                        'page'                     => 'Страницы',
+                        default                    => $state,
                     }),
 
                 Tables\Columns\TextColumn::make('filter_description')

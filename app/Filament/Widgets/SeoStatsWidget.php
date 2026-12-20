@@ -41,8 +41,13 @@ class SeoStatsWidget extends StatsOverviewWidget
             $pendingApproval = DB::table('product_seo_overrides')
                 ->where('status', 'pending_approval')->count();
 
-            $published = DB::table('product_seo_overrides')
-                ->where('status', 'published')->count();
+            // Join products to exclude overrides for inactive/removed products;
+            // without the join the count exceeded active catalog size (BUG-03).
+            $published = DB::table('product_seo_overrides as s')
+                ->join('products as p', 'p.sku', '=', 's.sku')
+                ->where('p.present', 1)
+                ->where('s.status', 'published')
+                ->count();
 
             $withEditorialDesc = DB::table('products')
                 ->where('present', 1)
@@ -91,6 +96,7 @@ class SeoStatsWidget extends StatsOverviewWidget
             $manualCatActive = DB::table('manual_categories')->where('is_active', true)->count();
 
             $manualCatPublished = DB::table('manual_categories')
+                ->where('is_active', true)
                 ->where('seo_status', 'published')
                 ->whereNotNull('seo_title')->where('seo_title', '!=', '')
                 ->whereNotNull('seo_description')->where('seo_description', '!=', '')
@@ -98,6 +104,7 @@ class SeoStatsWidget extends StatsOverviewWidget
                 ->count();
 
             $manualCatPartial = DB::table('manual_categories')
+                ->where('is_active', true)
                 ->whereNotNull('seo_title')->where('seo_title', '!=', '')
                 ->where(fn ($q) =>
                     $q->whereNull('seo_description')->orWhere('seo_description', '')
@@ -105,9 +112,10 @@ class SeoStatsWidget extends StatsOverviewWidget
                 )
                 ->count();
 
+            // Bare orWhere at top level was ignoring the is_active scope (BUG-03).
             $manualCatNone = DB::table('manual_categories')
-                ->whereNull('seo_title')
-                ->orWhere('seo_title', '')
+                ->where('is_active', true)
+                ->where(fn ($q) => $q->whereNull('seo_title')->orWhere('seo_title', ''))
                 ->count();
 
             $manualCatDrafts = DB::table('manual_categories')

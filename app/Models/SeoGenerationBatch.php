@@ -26,8 +26,13 @@ class SeoGenerationBatch extends Model
     public function incrementSuccess(): void
     {
         static::where('id', $this->id)->increment('success_count');
-        $this->checkPilotLimit();
+        // checkCompletion MUST run before checkPilotLimit: when the last item
+        // succeeds, completion fires and locks status = 'completed'; then
+        // checkPilotLimit sees status != 'running' and returns without pausing.
+        // The reverse order caused every fully-finished batch to end up as
+        // 'paused' instead of 'completed' (BUG-02 / NB-SEO-08).
         $this->checkCompletion();
+        $this->checkPilotLimit();
     }
 
     public function incrementError(): void
@@ -62,6 +67,29 @@ class SeoGenerationBatch extends Model
             'cancelled' => 'Отменено',
             default     => $this->status,
         };
+    }
+
+    /**
+     * Fix historical batches stuck at 'paused' because pilot_limit == total_items
+     * (all items processed but completion never triggered — BUG-02 / NB-SEO-08).
+     * Returns the number of batches repaired.
+     */
+    public static function repairStuck(): int
+    {
+        $repaired = 0;
+        static::where('status', 'paused')
+            ->get()
+            ->each(function (self $batch) use (&$repaired) {
+                $done = $batch->success_count + $batch->error_count + $batch->skipped_count;
+                if ($batch->total_items > 0 && $done >= $batch->total_items) {
+                    $batch->update([
+                        'status'       => $batch->success_count > 0 ? 'completed' : 'failed',
+                        'completed_at' => $batch->completed_at ?? now(),
+                    ]);
+                    $repaired++;
+                }
+            });
+        return $repaired;
     }
 
     // After each success, check if the pilot_limit was reached and pause the batch.

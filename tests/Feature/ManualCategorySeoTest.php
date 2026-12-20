@@ -317,4 +317,106 @@ class ManualCategorySeoTest extends TestCase
         $this->assertSame('manual_categories', $run->type);
         $this->assertSame('completed', $run->status);
     }
+
+    // ─── BUG-01 regression (NB-SEO-08) ───────────────────────────────
+
+    /**
+     * 'manual_category_pipeline' is 24 chars; the original varchar(20) caused
+     * SQLSTATE[22001] truncation, silently failing all batch creation and
+     * returning a run with null found/dispatched.
+     */
+    public function test_discovery_creates_batch_with_full_type_name(): void
+    {
+        $this->seedAutopilotSettings();
+        Queue::fake();
+
+        $cat = $this->makeCategory(['seo_status' => 'none']);
+        $sku = 'BUG01-' . $cat->id;
+        $this->insertProduct($sku);
+        DB::table('product_manual_categories')->insert([
+            'manual_category_id' => $cat->id,
+            'sku'                => $sku,
+            'sort_order'         => 0,
+        ]);
+
+        $service = new PrimarySeoPipelineService();
+        $run     = $service->runManualCategoryDiscovery(false);
+
+        // Run must succeed (no truncation exception)
+        $this->assertSame('completed', $run->status,
+            'Run failed — possible varchar truncation on batch type column');
+        $this->assertSame(1, $run->found);
+        $this->assertSame(1, $run->dispatched);
+
+        $batch = \App\Models\SeoGenerationBatch::where('type', 'manual_category_pipeline')->first();
+        $this->assertNotNull($batch, 'Batch with type manual_category_pipeline must be created');
+    }
+
+    /**
+     * The batch total_items must equal the number of jobs actually dispatched,
+     * not the daily capacity ceiling (BUG-02 / NB-SEO-08).
+     */
+    public function test_discovery_batch_total_items_equals_dispatched_not_limit(): void
+    {
+        $this->seedAutopilotSettings();
+        // Limit is 50 but only 2 categories exist
+        DB::table('autopilot_settings')->where('id', 1)->update(['daily_primary_limit' => 50]);
+        Queue::fake();
+
+        for ($i = 0; $i < 2; $i++) {
+            $cat = $this->makeCategory(['seo_status' => 'none']);
+            $sku = 'TOT-' . $cat->id;
+            $this->insertProduct($sku);
+            DB::table('product_manual_categories')->insert([
+                'manual_category_id' => $cat->id,
+                'sku'                => $sku,
+                'sort_order'         => 0,
+            ]);
+        }
+
+        $service = new PrimarySeoPipelineService();
+        $service->runManualCategoryDiscovery(false);
+
+        $batch = \App\Models\SeoGenerationBatch::where('type', 'manual_category_pipeline')
+            ->latest()->first();
+        $this->assertNotNull($batch);
+        $this->assertSame(2, $batch->total_items,
+            'total_items must be 2 (actual dispatched), not 50 (limit)');
+        $this->assertNull($batch->pilot_limit,
+            'pilot_limit must be null for auto runs');
+    }
+
+    /**
+     * When found < limit, the batch must eventually reach 'completed',
+     * not stay at 'running' forever (BUG-02).
+     */
+    public function test_discovery_batch_completes_when_found_less_than_limit(): void
+    {
+        $this->seedAutopilotSettings();
+        DB::table('autopilot_settings')->where('id', 1)->update(['daily_primary_limit' => 100]);
+        Queue::fake();
+
+        $cat = $this->makeCategory(['seo_status' => 'none']);
+        $sku = 'LESS-' . $cat->id;
+        $this->insertProduct($sku);
+        DB::table('product_manual_categories')->insert([
+            'manual_category_id' => $cat->id,
+            'sku'                => $sku,
+            'sort_order'         => 0,
+        ]);
+
+        $service = new PrimarySeoPipelineService();
+        $service->runManualCategoryDiscovery(false);
+
+        $batch = \App\Models\SeoGenerationBatch::where('type', 'manual_category_pipeline')
+            ->latest()->first();
+        $this->assertNotNull($batch);
+        $this->assertSame(1, $batch->total_items);
+
+        // Simulate the single job completing
+        $batch->incrementSuccess();
+
+        $this->assertSame('completed', $batch->fresh()->status,
+            'Batch must complete when the only job succeeds');
+    }
 }
