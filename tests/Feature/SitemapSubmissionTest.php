@@ -222,6 +222,28 @@ class SitemapSubmissionTest extends TestCase
     }
 
     /**
+     * PUT /sitemaps/{feedpath} must carry NO request body.
+     * Http::put($url) sends [] as JSON by default → HTTP 400 "Root element must be a message".
+     * Regression for NB-SEO-07.2 hotfix.
+     */
+    public function test_submit_sitemap_sends_no_request_body(): void
+    {
+        $setting = $this->createGscSetting();
+
+        Http::fake([
+            'https://www.googleapis.com/webmasters/v3/sites/*/sitemaps/*' => Http::response('', 204),
+        ]);
+
+        $client = app(GscApiClient::class);
+        $client->submitSitemap($setting, 'https://net-bazar.kz/sitemap.xml');
+
+        Http::assertSent(function (\Illuminate\Http\Client\Request $request) {
+            return $request->method() === 'PUT'
+                && $request->body() === '';
+        });
+    }
+
+    /**
      * HTTP 403 on sitemap submission must be surfaced as a failed log entry
      * (not silently swallowed) so the owner can diagnose auth issues.
      */

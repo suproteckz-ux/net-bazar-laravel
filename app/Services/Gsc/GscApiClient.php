@@ -86,9 +86,12 @@ class GscApiClient
         $siteUrl  = rawurlencode($setting->site_url);
         $feedPath = rawurlencode($sitemapUrl);
 
+        // GSC PUT /sitemaps/{feedpath} must have NO request body.
+        // Http::put($url) sends [] serialised as JSON by default → HTTP 400.
+        // send('PUT', …) bypasses the bodyFormat/json pipeline entirely.
         $response = Http::withToken($token)
             ->timeout(15)
-            ->put(self::BASE_URL . "/sites/{$siteUrl}/sitemaps/{$feedPath}");
+            ->send('PUT', self::BASE_URL . "/sites/{$siteUrl}/sitemaps/{$feedPath}");
 
         // GSC returns 204 No Content on success
         if ($response->status() === 204 || $response->successful()) {
