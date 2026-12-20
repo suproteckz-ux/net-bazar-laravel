@@ -18,7 +18,7 @@ class AnalyticsPeriodTest extends TestCase
 
     public function test_period_updates(): void
     {
-        $this->actingAs(User::factory()->create());
+        $this->actingAs(User::factory()->create(['is_admin' => true]));
         $g = GscSetting::create(['site_url' => 'https://example.org', 'is_active' => true, 'service_account_email' => 'test@example.org', 'encrypted_key_json' => 'unused']);
         DB::table('gsc_daily_stats')->insert(['gsc_setting_id' => $g->id, 'date' => '2026-12-18', 'clicks' => 3, 'impressions' => 60, 'position' => 5, 'ctr' => 0.05]);
         $page = Livewire::test(SearchAnalytics::class);
@@ -30,6 +30,28 @@ class AnalyticsPeriodTest extends TestCase
             $this->assertCount(0, collect($page->effects['dispatches'] ?? [])->where('name', 'gscPeriodChanged'));
         }
         $page->set('period', 'all')->assertSet('dateFrom', '2026-12-18')->set('period', 'custom')->set('dateFrom', '2026-12-19')->assertSee('Укажите обе даты')->set('dateTo', '2026-12-20')->assertSee('Нет данных за выбранный период');
+    }
+
+    public function test_widget_requests(): void
+    {
+        config(['app.debug' => true]);
+        $this->actingAs(User::factory()->create(['is_admin' => true]));
+        GscSetting::create(['site_url' => 'https://example.org', 'is_active' => true]);
+        $components = [];
+        $html = $this->get('/admin/search-analytics')->assertOk()->getContent();
+        preg_match_all('/wire:snapshot="([^"]+)"/', $html, $matches);
+        foreach ($matches[1] as $escaped) {
+            $snapshot = html_entity_decode($escaped, ENT_QUOTES);
+            $name = json_decode($snapshot, true)['memo']['name'];
+            if (! str_contains($name, 'widgets.gsc-')) {
+                continue;
+            }
+
+            $call = ['path' => '', 'method' => '__dispatch', 'params' => ['gscPeriodChanged', ['dateFrom' => '2026-12-12', 'dateTo' => '2026-12-18']]];
+            $components[] = ['snapshot' => $snapshot, 'updates' => [], 'calls' => [$call, $call]];
+        }
+        $this->assertCount(2, $components);
+        $this->withoutExceptionHandling()->postJson(app('livewire')->getUpdateUri(), ['components' => $components], ['X-Livewire' => 'true'])->assertOk();
     }
 
     public function test_comparison(): void

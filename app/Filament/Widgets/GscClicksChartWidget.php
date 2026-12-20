@@ -12,7 +12,7 @@ class GscClicksChartWidget extends ChartWidget
     // ChartWidget in Filament 4 declares $heading as non-static — must match
     protected ?string $heading = 'Клики и показы по дням';
     // Disable default 5s polling (from CanPoll trait) — avoids HTTP 419 on session expiry.
-    // Chart re-renders when the period changes via the gscPeriodChanged Livewire event.
+    // The page remounts this chart with a date-specific key.
     protected ?string $pollingInterval = null;
     protected static bool $isLazy = false;
     protected ?string $maxHeight = '320px';

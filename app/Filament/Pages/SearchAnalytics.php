@@ -111,6 +111,7 @@ class SearchAnalytics extends Page
                             'all'    => 'Все данные',
                             'custom' => 'Произвольный',
                         ])
+                        ->selectablePlaceholder(false)
                         ->default('28')
                         ->live(),
                     DatePicker::make('dateFrom')

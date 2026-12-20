@@ -36,6 +36,11 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // Embedded widgets are outside App\Livewire and are not dashboard widgets.
+        // Register their snapshot names on both initial GET and /livewire/update.
+        \Livewire\Livewire::component('app.filament.widgets.gsc-stats-widget', \App\Filament\Widgets\GscStatsWidget::class);
+        \Livewire\Livewire::component('app.filament.widgets.gsc-clicks-chart-widget', \App\Filament\Widgets\GscClicksChartWidget::class);
+
         View::composer('*', function ($view) {
             $cart      = session('cart', []);
             $cartCount = array_sum(array_column($cart, 'qty'));
