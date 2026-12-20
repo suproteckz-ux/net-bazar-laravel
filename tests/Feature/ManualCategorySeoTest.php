@@ -46,6 +46,32 @@ class ManualCategorySeoTest extends TestCase
         ]);
     }
 
+    public function test_autopilot_discovers_grandchild_and_publishes_ready_draft(): void
+    {
+        Queue::fake();
+        $this->seedAutopilotSettings();
+        \App\Models\SeoAiSetting::current()->update(['auto_publish_categories_on_success'=>true]);
+        $root=$this->makeCategory(['draft_seo_title'=>'Title','draft_meta_description'=>'Description','draft_h1'=>'Heading','draft_seo_text'=>'Text']);
+        $mid=$this->makeCategory(['parent_id'=>$root->id]);
+        $leaf=$this->makeCategory(['parent_id'=>$mid->id]);
+        $this->insertProduct('TEST-TREE');
+        DB::table('product_manual_categories')->insert(['manual_category_id'=>$leaf->id,'sku'=>'TEST-TREE','sort_order'=>0]);
+        $run=app(PrimarySeoPipelineService::class)->runManualCategoryDiscovery(true);
+        $this->assertSame('published',$root->refresh()->seo_status);
+        $this->assertSame('Title',$root->seo_title);
+        $this->assertSame(2,$run->dispatched);
+        Queue::assertPushed(GenerateManualCategorySeoJob::class,2);
+        $this->assertDatabaseCount('ai_usage_logs',0);
+    }
+
+    public function test_autopilot_category_switches_persist(): void
+    {
+        $this->actingAs(\App\Models\User::factory()->create());
+        \Livewire\Livewire::test(\App\Filament\Pages\SeoAutopilot::class)
+            ->set('manual_cat_seo_enabled',true)->set('kaspi_cat_seo_enabled',true)->call('save')->assertHasNoErrors();
+        $this->assertDatabaseHas('autopilot_settings',['manual_cat_seo_enabled'=>1,'kaspi_cat_seo_enabled'=>1]);
+    }
+
     // --- ManualCategory model helpers ---
 
     public function test_has_draft_returns_true_when_draft_seo_title_set(): void

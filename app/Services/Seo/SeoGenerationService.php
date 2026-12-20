@@ -220,8 +220,6 @@ class SeoGenerationService
      */
     public function generateForCategory(string $categoryId, bool $overwritePublished = false, ?\Closure $cancelCheck = null): array
     {
-        $this->checkCostLimits();
-
         $category = DB::table('kaspi_categories as kc')
             ->leftJoin('kaspi_category_overrides as kco', 'kco.category_id', '=', 'kc.id')
             ->where('kc.id', $categoryId)
@@ -232,42 +230,23 @@ class SeoGenerationService
             throw new \RuntimeException("Категория не найдена: {$categoryId}");
         }
 
-        $productCount = DB::table('product_kaspi_categories')
-            ->where('category_id', $categoryId)
-            ->count();
-
-        // 8 representative in-stock product names for richer AI context
-        $sampleProducts = DB::table('products as p')
-            ->join('product_kaspi_categories as pkc', 'pkc.sku', '=', 'p.sku')
-            ->where('pkc.category_id', $categoryId)
-            ->where('p.present', 1)
-            ->orderBy('p.price_kzt', 'asc')
-            ->limit(8)
-            ->pluck('p.name')
-            ->toArray();
-
-        // Top brands in this category
-        $topBrands = DB::table('products as p')
-            ->join('product_kaspi_categories as pkc', 'pkc.sku', '=', 'p.sku')
-            ->where('pkc.category_id', $categoryId)
-            ->where('p.present', 1)
-            ->whereNotNull('p.brand')
-            ->where('p.brand', '!=', '')
-            ->where('p.brand', '!=', 'No brand')
-            ->groupBy('p.brand')
-            ->orderByRaw('COUNT(*) DESC')
-            ->limit(8)
-            ->pluck('p.brand')
-            ->toArray();
-
-        // Price range (KZT) for present products
-        $priceStats = DB::table('products as p')
-            ->join('product_kaspi_categories as pkc', 'pkc.sku', '=', 'p.sku')
-            ->where('pkc.category_id', $categoryId)
-            ->where('p.present', 1)
-            ->where('p.price_kzt', '>', 0)
-            ->selectRaw('MIN(p.price_kzt) as min_price, MAX(p.price_kzt) as max_price')
-            ->first();
+        if (!$overwritePublished) {
+            $existing = DB::table('kaspi_category_overrides')->where('category_id',$categoryId)->first();
+            if (!empty($existing->draft_seo_title)) {
+                if (CategoryScope::validDraft($existing) && $this->autoPublishCategoriesEnabled()) {
+                    $this->publishCategoryDraft($categoryId);
+                }
+                return (array) $existing;
+            }
+        }
+        $this->checkCostLimits();
+        $products = CategoryScope::products(false, CategoryScope::ids(false, $categoryId));
+        $productCount = $products->count();
+        $sampleProducts = (clone $products)->orderBy('p.price_kzt')->limit(8)->pluck('p.name')->all();
+        $topBrands = (clone $products)->whereNotNull('p.brand')->whereRaw("LOWER(p.brand) NOT IN ('','no brand')")
+            ->groupBy('p.brand')->orderByRaw('COUNT(*) DESC')->limit(8)->pluck('p.brand')->all();
+        $priceStats = (clone $products)->where('p.price_kzt','>',0)
+            ->selectRaw('MIN(p.price_kzt) as min_price, MAX(p.price_kzt) as max_price')->first();
 
         // Direct subcategory names (immediate children only — not full tree)
         $subcategories = DB::table('kaspi_categories as kc')
@@ -306,7 +285,7 @@ class SeoGenerationService
                 'draft_h1'               => $result['h1'],
                 'draft_seo_text'         => $result['editorial_description'],
                 'seo_ai_generated'       => true,
-                'seo_status'             => 'draft',
+                'seo_status'             => ($category->seo_status ?? null) === 'published' ? 'published' : 'draft',
                 'ai_warnings'            => !empty($warnings) ? json_encode($warnings) : null,
                 'ai_missing_info'        => !empty($missingInfo) ? json_encode($missingInfo) : null,
                 'has_blocking_warnings'  => $hasBlocking,
@@ -380,45 +359,13 @@ class SeoGenerationService
             return ManualCategory::findOrFail($categoryId);
         }
 
-        // Product IDs for this category and active children
-        $childIds = DB::table('manual_categories')
-            ->where('parent_id', $categoryId)
-            ->where('is_active', true)
-            ->pluck('id')
-            ->toArray();
-        $allIds = array_merge([$categoryId], $childIds);
-
-        $productCount = DB::table('product_manual_categories')
-            ->whereIn('manual_category_id', $allIds)
-            ->count();
-
-        $sampleProducts = DB::table('products as p')
-            ->join('product_manual_categories as pmc', 'pmc.sku', '=', 'p.sku')
-            ->whereIn('pmc.manual_category_id', $allIds)
-            ->where('p.present', 1)
-            ->orderBy('p.price_kzt', 'asc')
-            ->limit(8)
-            ->pluck('p.name')
-            ->toArray();
-
-        $topBrands = DB::table('products as p')
-            ->join('product_manual_categories as pmc', 'pmc.sku', '=', 'p.sku')
-            ->whereIn('pmc.manual_category_id', $allIds)
-            ->where('p.present', 1)
-            ->whereNotNull('p.brand')->where('p.brand', '!=', '')->where('p.brand', '!=', 'No brand')
-            ->groupBy('p.brand')
-            ->orderByRaw('COUNT(*) DESC')
-            ->limit(8)
-            ->pluck('p.brand')
-            ->toArray();
-
-        $priceStats = DB::table('products as p')
-            ->join('product_manual_categories as pmc', 'pmc.sku', '=', 'p.sku')
-            ->whereIn('pmc.manual_category_id', $allIds)
-            ->where('p.present', 1)
-            ->where('p.price_kzt', '>', 0)
-            ->selectRaw('MIN(p.price_kzt) as min_price, MAX(p.price_kzt) as max_price')
-            ->first();
+        $products = CategoryScope::products(true, CategoryScope::ids(true, $categoryId));
+        $productCount = $products->count();
+        $sampleProducts = (clone $products)->orderBy('p.price_kzt')->limit(8)->pluck('p.name')->all();
+        $topBrands = (clone $products)->whereNotNull('p.brand')->whereRaw("LOWER(p.brand) NOT IN ('','no brand')")
+            ->groupBy('p.brand')->orderByRaw('COUNT(*) DESC')->limit(8)->pluck('p.brand')->all();
+        $priceStats = (clone $products)->where('p.price_kzt','>',0)
+            ->selectRaw('MIN(p.price_kzt) as min_price, MAX(p.price_kzt) as max_price')            ->first();
 
         $subcategoryNames = DB::table('manual_categories')
             ->where('parent_id', $categoryId)
@@ -465,7 +412,7 @@ class SeoGenerationService
             'draft_h1'               => $result['h1'],
             'draft_seo_text'         => $result['editorial_description'] ?? null,
             'seo_ai_generated'       => true,
-            'seo_status'             => 'draft',
+            'seo_status'             => ($category->seo_status ?? null) === 'published' ? 'published' : 'draft',
             'ai_warnings'            => !empty($warnings) ? json_encode($warnings) : null,
             'ai_missing_info'        => !empty($missingInfo) ? json_encode($missingInfo) : null,
             'has_blocking_warnings'  => $hasBlocking,

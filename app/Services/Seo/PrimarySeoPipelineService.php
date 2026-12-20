@@ -199,16 +199,20 @@ class PrimarySeoPipelineService
      * Respects the same daily_primary_limit as product discovery.
      * Excludes empty categories (no products at all, including children).
      */
-    public function runManualCategoryDiscovery(bool $isAuto = false): PrimarySeodiscoveryRun
+    public function runManualCategoryDiscovery(bool $isAuto = false, bool $manual = true): PrimarySeodiscoveryRun
     {
         $run = PrimarySeodiscoveryRun::create([
-            'type'       => 'manual_categories',
+            'type'       => $manual ? 'manual_categories' : 'kaspi_categories',
             'status'     => 'running',
             'started_at' => now(),
             'metadata'   => ['is_auto' => $isAuto],
         ]);
 
         try {
+            if (!$manual && \Illuminate\Support\Facades\Artisan::call('netbazar:generate-category-slugs') !== 0) {
+                throw new \RuntimeException('Не удалось обновить slug категорий');
+            }
+            $nonEmpty = CategoryScope::candidates($manual, app(SeoGenerationService::class));
             $remaining = $this->remainingSlotsToday();
 
             if ($remaining <= 0) {
@@ -223,42 +227,6 @@ class PrimarySeoPipelineService
                 return $run;
             }
 
-            // Active categories without fully published SEO
-            $categories = DB::table('manual_categories as mc')
-                ->where('mc.is_active', true)
-                ->where(function ($q) {
-                    $q->whereNull('mc.seo_status')
-                      ->orWhere('mc.seo_status', 'none')
-                      ->orWhere('mc.seo_status', 'draft')
-                      ->orWhere(function ($q2) {
-                          // published but incomplete
-                          $q2->where('mc.seo_status', 'published')
-                             ->where(fn ($q3) =>
-                                 $q3->whereNull('mc.seo_title')->orWhere('mc.seo_title', '')
-                                    ->orWhereNull('mc.seo_description')->orWhere('mc.seo_description', '')
-                                    ->orWhereNull('mc.h1')->orWhere('mc.h1', '')
-                             );
-                      });
-                })
-                ->pluck('mc.id')
-                ->toArray();
-
-            // Filter out categories with zero products (including children)
-            $nonEmpty = [];
-            foreach ($categories as $catId) {
-                $childIds = DB::table('manual_categories')
-                    ->where('parent_id', $catId)
-                    ->where('is_active', true)
-                    ->pluck('id')
-                    ->toArray();
-                $count = DB::table('product_manual_categories')
-                    ->whereIn('manual_category_id', array_merge([$catId], $childIds))
-                    ->count();
-                if ($count > 0) {
-                    $nonEmpty[] = $catId;
-                }
-            }
-
             $found      = count($nonEmpty);
             $toDispatch = min($found, $remaining);
             $dispatched = 0;
@@ -266,7 +234,7 @@ class PrimarySeoPipelineService
 
             if ($toDispatch > 0) {
                 $batch = SeoGenerationBatch::create([
-                    'type'            => 'manual_category_pipeline',
+                    'type'            => $manual ? 'manual_category_pipeline' : 'category',
                     'status'          => 'running',
                     'pilot_limit'     => null,       // no auto pilot limit; set via UI if needed
                     'total_items'     => $toDispatch, // actual jobs dispatched, not capacity
@@ -279,7 +247,7 @@ class PrimarySeoPipelineService
                 ]);
 
                 foreach (array_slice($nonEmpty, 0, $toDispatch) as $catId) {
-                    GenerateManualCategorySeoJob::dispatch($catId, false, $batch->id)->onQueue('default');
+                    ($manual ? GenerateManualCategorySeoJob::class : \App\Jobs\GenerateCategorySeoJob::class)::dispatch($catId, false, $batch->id)->onQueue('default');
                     $dispatched++;
                 }
             }

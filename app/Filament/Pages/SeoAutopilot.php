@@ -79,6 +79,8 @@ class SeoAutopilot extends Page
     public bool   $primary_seo_enabled      = false;
     public int    $daily_primary_limit      = 500;
     public bool   $primary_seo_auto_publish = true;
+    public bool   $manual_cat_seo_enabled = false;
+    public bool   $kaspi_cat_seo_enabled = false;
     public bool   $new_products_enabled     = false;
     public int    $batch_size               = 50;
 
@@ -145,6 +147,8 @@ class SeoAutopilot extends Page
             $this->primary_seo_enabled      = (bool) ($s->primary_seo_enabled ?? false);
             $this->daily_primary_limit      = (int) ($s->daily_primary_limit ?? 500);
             $this->primary_seo_auto_publish = (bool) ($s->primary_seo_auto_publish ?? true);
+            $this->manual_cat_seo_enabled = (bool) ($s->manual_cat_seo_enabled ?? false);
+            $this->kaspi_cat_seo_enabled = (bool) ($s->kaspi_cat_seo_enabled ?? false);
             $this->new_products_enabled     = (bool) ($s->new_products_enabled ?? false);
             $this->batch_size               = (int) ($s->batch_size ?? 50);
 
@@ -204,6 +208,8 @@ class SeoAutopilot extends Page
             'primary_seo_enabled'       => $this->primary_seo_enabled,
             'daily_primary_limit'       => max(1, min(1000, $this->daily_primary_limit)),
             'primary_seo_auto_publish'  => $this->primary_seo_auto_publish,
+            'manual_cat_seo_enabled'  => $this->manual_cat_seo_enabled,
+            'kaspi_cat_seo_enabled'  => $this->kaspi_cat_seo_enabled,
             'new_products_enabled'      => $this->new_products_enabled,
             'batch_size'                => max(1, min(200, $this->batch_size)),
             // Sitemap
@@ -561,6 +567,8 @@ class SeoAutopilot extends Page
                             Toggle::make('new_products_enabled')
                                 ->label('SEO новых товаров')
                                 ->helperText('Ежечасно обнаруживать новые импортированные товары.'),
+                            Toggle::make('manual_cat_seo_enabled')->label('SEO новых ручных категорий'),
+                            Toggle::make('kaspi_cat_seo_enabled')->label('SEO новых Kaspi-категорий'),
                             Toggle::make('primary_seo_auto_publish')
                                 ->label('Автопубликация первичного SEO'),
                         ]),

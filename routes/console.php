@@ -157,6 +157,11 @@ Schedule::call(function () {
   ->name('manual-category-seo-discovery-trigger')
   ->withoutOverlapping(10);
 
+Schedule::job(new \App\Jobs\DiscoverKaspiCategoriesForSeoJob(true))
+    ->dailyAt('00:55')->name('kaspi-category-seo-discovery-trigger')
+    ->when(fn () => (bool) \App\Models\AutopilotSetting::current()->kaspi_cat_seo_enabled)
+    ->withoutOverlapping(10);
+
 // Monthly ZIP report cleanup — keeps 4 latest, soft-deletes older files.
 // Runs at 04:00 on the 1st of each month; withoutOverlapping(5) prevents double-runs.
 Schedule::command('autopilot:prune-reports')

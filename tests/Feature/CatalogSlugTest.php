@@ -130,6 +130,20 @@ class CatalogSlugTest extends TestCase
 
     // ─── 6. Rebuild preserves url_slug ───────────────────────────────────────
 
+    public function test_autopilot_discovers_kaspi_tree_without_replacing_slug(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+        $this->seedKaspiProduct('TREE', [['name'=>'Мебель','id'=>'a'],['name'=>'Кресла','id'=>'b']]);
+        $this->artisan('netbazar:rebuild-kaspi-categories',['--force'=>true])->assertExitCode(0);
+        DB::table('kaspi_categories')->whereNull('parent_id')->update(['url_slug'=>'stable']);
+        $run = app(\App\Services\Seo\PrimarySeoPipelineService::class)->runManualCategoryDiscovery(false,false);
+        $this->assertSame('completed',$run->status);
+        $this->assertSame(2,$run->dispatched);
+        $this->assertSame('stable', DB::table('kaspi_categories')->whereNull('parent_id')->value('url_slug'));
+        $this->assertNotEmpty(DB::table('kaspi_categories')->whereNotNull('parent_id')->value('url_slug'));
+        \Illuminate\Support\Facades\Queue::assertPushed(\App\Jobs\GenerateCategorySeoJob::class,2);
+    }
+
     public function test_rebuild_preserves_url_slug(): void
     {
         $names = ['Мебель', 'Офисные кресла'];
