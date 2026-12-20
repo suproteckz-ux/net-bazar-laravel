@@ -107,8 +107,12 @@ class CatalogController extends Controller
     public function show(string $slug)
     {
         // ── Step 1: Kaspi category SEO page ──────────────────────────────────
+        // Only join overrides that are published — draft SEO must not leak to the public page.
         $kaspiCat = DB::table('kaspi_categories as kc')
-            ->leftJoin('kaspi_category_overrides as o', 'o.category_id', '=', 'kc.id')
+            ->leftJoin('kaspi_category_overrides as o', function ($join) {
+                $join->on('o.category_id', '=', 'kc.id')
+                     ->where('o.seo_status', '=', 'published');
+            })
             ->where('kc.url_slug', $slug)
             ->select(
                 'kc.id', 'kc.parent_id', 'kc.name', 'kc.path', 'kc.url_slug',

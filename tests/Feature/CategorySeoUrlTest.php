@@ -279,6 +279,7 @@ class CategorySeoUrlTest extends TestCase
             'seo_title'        => 'Купить холодильник в Алматы | NetBazar',
             'meta_description' => 'Лучшие холодильники по выгодным ценам.',
             'h1'               => 'Холодильники в Алматы',
+            'seo_status'       => 'published',  // must be published to appear on public page (D01)
             'created_at'       => now(),
             'updated_at'       => now(),
         ]);
@@ -287,6 +288,24 @@ class CategorySeoUrlTest extends TestCase
         $this->assertStringContainsString('Купить холодильник в Алматы | NetBazar', $body);
         $this->assertStringContainsString('Лучшие холодильники по выгодным ценам.', $body);
         $this->assertStringContainsString('Холодильники в Алматы', $body);
+    }
+
+    public function test_draft_seo_override_does_not_appear_on_public_page(): void
+    {
+        $this->seedCategory('cat-draft-seo', 'Пылесосы', null, 'pylesosy-draft-seo-test');
+        DB::table('kaspi_category_overrides')->insertOrIgnore([
+            'category_id'      => 'cat-draft-seo',
+            'seo_title'        => 'ЧЕРНОВИК — не должен отображаться',
+            'meta_description' => 'ЧЕРНОВИК описание',
+            'h1'               => 'ЧЕРНОВИК H1',
+            'seo_status'       => 'draft',  // draft must NOT leak to public page
+            'created_at'       => now(),
+            'updated_at'       => now(),
+        ]);
+
+        $body = $this->get('/catalog/pylesosy-draft-seo-test')->assertOk()->getContent();
+        $this->assertStringNotContainsString('ЧЕРНОВИК', $body);
+        $this->assertStringContainsString('Пылесосы', $body); // falls back to category name
     }
 
     public function test_category_page_has_canonical_url(): void

@@ -95,30 +95,29 @@ class SeoStatsWidget extends StatsOverviewWidget
             $manualCatTotal = DB::table('manual_categories')->count();
             $manualCatActive = DB::table('manual_categories')->where('is_active', true)->count();
 
+            // Three mutually exclusive, exhaustive buckets for active manual categories (D10/NB-SEO-09):
+            // published + partial + none = manualCatActive (no gaps, no overlaps).
+            // "partial" = has live seo_title but seo_status != 'published' (e.g. old published
+            //   data where status was later reset to 'draft' — covers D15/Кресла с подголовником).
+            // "none"    = no live seo_title at all.
             $manualCatPublished = DB::table('manual_categories')
                 ->where('is_active', true)
                 ->where('seo_status', 'published')
-                ->whereNotNull('seo_title')->where('seo_title', '!=', '')
-                ->whereNotNull('seo_description')->where('seo_description', '!=', '')
-                ->whereNotNull('h1')->where('h1', '!=', '')
                 ->count();
 
             $manualCatPartial = DB::table('manual_categories')
                 ->where('is_active', true)
                 ->whereNotNull('seo_title')->where('seo_title', '!=', '')
-                ->where(fn ($q) =>
-                    $q->whereNull('seo_description')->orWhere('seo_description', '')
-                      ->orWhereNull('h1')->orWhere('h1', '')
-                )
+                ->where(fn ($q) => $q->where('seo_status', '!=', 'published')->orWhereNull('seo_status'))
                 ->count();
 
-            // Bare orWhere at top level was ignoring the is_active scope (BUG-03).
             $manualCatNone = DB::table('manual_categories')
                 ->where('is_active', true)
                 ->where(fn ($q) => $q->whereNull('seo_title')->orWhere('seo_title', ''))
                 ->count();
 
             $manualCatDrafts = DB::table('manual_categories')
+                ->where('is_active', true)
                 ->where('seo_status', 'draft')
                 ->whereNotNull('draft_seo_title')->where('draft_seo_title', '!=', '')
                 ->count();

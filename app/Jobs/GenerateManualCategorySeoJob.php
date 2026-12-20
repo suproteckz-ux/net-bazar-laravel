@@ -88,9 +88,11 @@ class GenerateManualCategorySeoJob implements ShouldQueue
     {
         if (!$this->batchId) return;
         try {
+            // The AI provider logs entity_id as 'category-mc-{id}' (see OpenAiSeoProvider::generateCategorySeo).
+            // A LIKE 'mc-{id}%' would miss the 'category-' prefix and match nothing.
             $cost = DB::table('ai_usage_logs')
                 ->where('entity_type', 'category')
-                ->where('entity_id', 'like', 'mc-' . $this->categoryId . '%')
+                ->where('entity_id', 'category-mc-' . $this->categoryId)
                 ->where('status', 'success')
                 ->where('created_at', '>=', now()->subMinutes(5))
                 ->orderByDesc('created_at')

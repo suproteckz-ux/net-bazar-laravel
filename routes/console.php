@@ -105,14 +105,35 @@ Schedule::call(function () {
   ->name('sitemap-submit-trigger')
   ->withoutOverlapping(2);
 
-// Stale SEO job recovery — hourly check for jobs stuck in the queue for >2 hours.
-// Resets abandoned batches so they don't block future runs.
+// Stale SEO job recovery — hourly check for truly abandoned batches.
+// A batch is only marked failed when it has had NO activity for ≥ 2 hours AND
+// is not still making progress (last_activity_at guards against falsely failing
+// large batches that simply take longer than 2 hours — D03/NB-SEO-09).
 Schedule::call(function () {
     try {
-        // Reset running batches that have been stuck for > 2 hours
-        \App\Models\SeoGenerationBatch::where('status', 'running')
+        // A batch is "stuck" when: running, started ≥2 h ago, AND no job activity for ≥2 h.
+        // Batches that are actively processing (last_activity_at recent) are left alone.
+        $stale = \App\Models\SeoGenerationBatch::where('status', 'running')
             ->where('started_at', '<', now()->subHours(2))
-            ->update(['status' => 'failed']);
+            ->where(function ($q) {
+                $q->whereNull('last_activity_at')
+                  ->orWhere('last_activity_at', '<', now()->subHours(2));
+            })
+            ->get();
+
+        foreach ($stale as $batch) {
+            $done = $batch->success_count + $batch->error_count + $batch->skipped_count;
+            if ($batch->total_items > 0 && $done >= $batch->total_items) {
+                // All items accounted for — completion check was missed; repair it.
+                $batch->update([
+                    'status'       => $batch->success_count > 0 ? 'completed' : 'failed',
+                    'completed_at' => now(),
+                ]);
+            } else {
+                // Genuinely orphaned — no queue activity and items still pending.
+                $batch->update(['status' => 'failed']);
+            }
+        }
 
         // Also reset primary discovery runs stuck running
         \App\Models\PrimarySeodiscoveryRun::where('status', 'running')
@@ -122,6 +143,19 @@ Schedule::call(function () {
 })->hourly()
   ->name('seo-stale-job-recovery')
   ->withoutOverlapping(5);
+
+// Manual category SEO discovery — daily at 00:45, after the primary product pipeline.
+// Finds active manual categories without published SEO and queues generation jobs.
+// Only runs when manual_cat_seo_enabled is set in autopilot settings.
+Schedule::call(function () {
+    try {
+        $s = \App\Models\AutopilotSetting::current();
+        if (!($s->manual_cat_seo_enabled ?? false)) return;
+        \App\Jobs\DiscoverManualCategoriesForSeoJob::dispatch(true);
+    } catch (\Throwable) {}
+})->dailyAt('00:45')
+  ->name('manual-category-seo-discovery-trigger')
+  ->withoutOverlapping(10);
 
 // Monthly ZIP report cleanup — keeps 4 latest, soft-deletes older files.
 // Runs at 04:00 on the 1st of each month; withoutOverlapping(5) prevents double-runs.

@@ -57,6 +57,7 @@ class OfficeChairsSeoTest extends TestCase
             'meta_description' => 'Офисные кресла в Алматы — широкий выбор компьютерных и офисных кресел по доступным ценам. Быстрая доставка по Казахстану. Гарантия — NetBazar.',
             'display_name'     => null,
             'seo_text'         => null,
+            'seo_status'       => 'published',
             'created_at'       => '2026-10-13 12:00:00',
             'updated_at'       => '2026-10-13 12:00:00',
         ]);

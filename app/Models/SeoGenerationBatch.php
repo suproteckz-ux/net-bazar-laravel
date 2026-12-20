@@ -13,19 +13,21 @@ class SeoGenerationBatch extends Model
         'total_items', 'pilot_limit', 'success_count', 'error_count', 'skipped_count',
         'estimated_cost_usd', 'actual_cost_usd',
         'filter_description', 'started_by',
-        'started_at', 'completed_at',
+        'started_at', 'completed_at', 'last_activity_at',
     ];
 
     protected $casts = [
         'started_at'          => 'datetime',
         'completed_at'        => 'datetime',
+        'last_activity_at'    => 'datetime',
         'estimated_cost_usd'  => 'decimal:4',
         'actual_cost_usd'     => 'decimal:4',
     ];
 
     public function incrementSuccess(): void
     {
-        static::where('id', $this->id)->increment('success_count');
+        static::where('id', $this->id)
+            ->increment('success_count', 1, ['last_activity_at' => now()]);
         // checkCompletion MUST run before checkPilotLimit: when the last item
         // succeeds, completion fires and locks status = 'completed'; then
         // checkPilotLimit sees status != 'running' and returns without pausing.
@@ -37,13 +39,15 @@ class SeoGenerationBatch extends Model
 
     public function incrementError(): void
     {
-        static::where('id', $this->id)->increment('error_count');
+        static::where('id', $this->id)
+            ->increment('error_count', 1, ['last_activity_at' => now()]);
         $this->checkCompletion();
     }
 
     public function incrementSkipped(): void
     {
-        static::where('id', $this->id)->increment('skipped_count');
+        static::where('id', $this->id)
+            ->increment('skipped_count', 1, ['last_activity_at' => now()]);
         $this->checkCompletion();
     }
 

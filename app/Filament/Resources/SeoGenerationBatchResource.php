@@ -126,24 +126,24 @@ class SeoGenerationBatchResource extends Resource
             ->actions([
                 // Set a pilot limit — batch pauses after N successes for quality review
                 Action::make('set_pilot')
-                    ->label(fn ($record) => $record->type === 'category'
+                    ->label(fn ($record) => in_array($record->type, ['category', 'manual_category_pipeline'])
                         ? 'Пилот: 5 категорий'
                         : 'Пилот: 10 товаров'
                     )
                     ->icon('heroicon-o-beaker')
                     ->color('info')
                     ->requiresConfirmation()
-                    ->modalHeading(fn ($record) => $record->type === 'category'
+                    ->modalHeading(fn ($record) => in_array($record->type, ['category', 'manual_category_pipeline'])
                         ? 'Включить пилотный режим (5 категорий)?'
                         : 'Включить пилотный режим (10 товаров)?'
                     )
-                    ->modalDescription(fn ($record) => $record->type === 'category'
+                    ->modalDescription(fn ($record) => in_array($record->type, ['category', 'manual_category_pipeline'])
                         ? 'Задание обработает 5 категорий и автоматически встанет на паузу для проверки качества. Затем нажмите «Возобновить» чтобы продолжить с оставшимися.'
                         : 'Задание обработает 10 товаров и автоматически встанет на паузу для проверки качества. Затем нажмите «Возобновить» чтобы продолжить с оставшимися.'
                     )
                     ->visible(fn ($record) => in_array($record->status, ['pending', 'running']) && !$record->pilot_limit)
                     ->action(fn ($record) => $record->update([
-                        'pilot_limit' => $record->type === 'category' ? 5 : 10,
+                        'pilot_limit' => in_array($record->type, ['category', 'manual_category_pipeline']) ? 5 : 10,
                         'status'      => 'running',
                     ])),
 

@@ -58,10 +58,12 @@ class GscStatsWidget extends StatsOverviewWidget
                 ->value('avg_pos');
             $avgPosition = $avgPosition ? round((float) $avgPosition, 1) : 0.0;
 
-            // Previous period comparison
-            $days    = Carbon::parse($dateTo)->diffInDays(Carbon::parse($dateFrom)) + 1;
+            // Previous period comparison.
+            // abs() guards against Carbon 3.x returning a negative value when the
+            // receiver date is later than the argument (non-absolute behaviour).
+            $days    = (int) abs(Carbon::parse($dateFrom)->diffInDays(Carbon::parse($dateTo))) + 1;
             $prevTo  = Carbon::parse($dateFrom)->subDay()->toDateString();
-            $prevFrom = Carbon::parse($dateFrom)->subDays($days)->toDateString();
+            $prevFrom = Carbon::parse($prevTo)->subDays($days - 1)->toDateString();
 
             $prevTotals = DB::table('gsc_daily_stats')
                 ->where('gsc_setting_id', $setting->id)

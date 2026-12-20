@@ -30,6 +30,7 @@ class AutopilotSetting extends Model
         'daily_primary_limit',
         'primary_seo_auto_publish',
         'new_products_enabled',
+        'manual_cat_seo_enabled',
         'batch_size',
         // Sitemap scheduling
         'sitemap_update_time',
@@ -69,6 +70,7 @@ class AutopilotSetting extends Model
         'primary_seo_enabled'       => 'boolean',
         'primary_seo_auto_publish'  => 'boolean',
         'new_products_enabled'      => 'boolean',
+        'manual_cat_seo_enabled'    => 'boolean',
         'sitemap_auto_submit'       => 'boolean',
         'ai_quality_model_enabled'  => 'boolean',
         'daily_budget_usd'          => 'decimal:4',
@@ -104,6 +106,7 @@ class AutopilotSetting extends Model
             'daily_primary_limit'       => 500,
             'primary_seo_auto_publish'  => true,
             'new_products_enabled'      => false,
+            'manual_cat_seo_enabled'    => false,
             'batch_size'                => 50,
             // Sitemap scheduling defaults
             'sitemap_update_time'       => '01:00',

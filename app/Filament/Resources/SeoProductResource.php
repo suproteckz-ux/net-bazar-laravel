@@ -174,7 +174,7 @@ class SeoProductResource extends Resource
                             $title = $seo?->seo_title ?: ($record?->name ?? 'Название товара');
                             $desc  = $seo?->meta_description ?: '';
                             $slug  = $record?->url_slug ?? 'product';
-                            $url   = 'netbazar.kz/product/' . e($slug);
+                            $url   = 'net-bazar.kz/product/' . e($slug);
 
                             $titleTrunc = mb_strlen($title) > 70 ? mb_substr($title, 0, 67) . '…' : $title;
                             $descTrunc  = mb_strlen($desc) > 160 ? mb_substr($desc, 0, 157) . '…' : $desc;

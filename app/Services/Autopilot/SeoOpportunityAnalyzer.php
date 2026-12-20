@@ -302,7 +302,51 @@ class SeoOpportunityAnalyzer
             ->map(fn ($id) => "category:{$id}")
             ->toArray();
 
-        return array_merge($productSkus, $categoryIds);
+        // Also block entities with recent rejection history to prevent repeated
+        // AI spending on pages that consistently fail validation (D05/NB-SEO-09).
+        $rejectionBlocked = $this->loadRejectionCooldowns();
+
+        return array_unique(array_merge($productSkus, $categoryIds, $rejectionBlocked));
+    }
+
+    /**
+     * Return entity keys that are in rejection cooldown.
+     * Escalating policy: 1st rejection → 7d cooldown, 2nd → 14d, 3rd+ → 365d.
+     * The 365-day window acts as a soft permanent exclusion until the admin resets
+     * the entity or its source data changes enough to warrant a new attempt.
+     */
+    private function loadRejectionCooldowns(): array
+    {
+        try {
+            $rows = DB::table('autopilot_optimizations')
+                ->where('status', 'rejected')
+                ->select(
+                    'entity_type',
+                    'entity_id',
+                    DB::raw('COUNT(*) as rejection_count'),
+                    DB::raw('MAX(updated_at) as last_rejected_at')
+                )
+                ->groupBy('entity_type', 'entity_id')
+                ->get();
+        } catch (\Throwable) {
+            return [];
+        }
+
+        $blocked = [];
+        $now = now();
+        foreach ($rows as $row) {
+            $count           = (int) $row->rejection_count;
+            $daysSinceLast   = (int) round(abs($now->diffInDays(\Carbon\Carbon::parse($row->last_rejected_at))));
+            $cooldownDays    = match (true) {
+                $count >= 3 => 365,
+                $count >= 2 => 14,
+                default     => 7,
+            };
+            if ($daysSinceLast < $cooldownDays) {
+                $blocked[] = "{$row->entity_type}:{$row->entity_id}";
+            }
+        }
+        return $blocked;
     }
 
     private function loadExcluded(): array

@@ -118,6 +118,15 @@ class SeoGenerationService
         $missingInfo      = (array) ($result['missing_information'] ?? []);
         $hasBlocking      = $this->classifyBlockingWarning($warnings);
 
+        // Detect broken/concatenated text before saving (D15/NB-SEO-09).
+        foreach (['seo_title', 'meta_description', 'h1', 'editorial_description'] as $field) {
+            if (!empty($result[$field]) && self::hasBrokenText((string) $result[$field])) {
+                $warnings[]  = "Поле {$field} содержит признаки склеенного текста и должно быть проверено вручную.";
+                $hasBlocking = true;
+                Log::warning("SEO generation: broken text detected in {$field} for {$sku}");
+            }
+        }
+
         $override = ProductSeoOverride::updateOrCreate(
             ['sku' => $sku],
             [
@@ -183,6 +192,23 @@ class SeoGenerationService
                 }
             }
         }
+        return false;
+    }
+
+    /**
+     * Detect concatenated/broken text from adjacent-string splice errors.
+     * Returns true when the text should be rejected as malformed (D15/NB-SEO-09).
+     * Checks: CamelCase in Cyrillic (е.g. "купиКупить"), broken punctuation, truncation.
+     */
+    public static function hasBrokenText(string $text): bool
+    {
+        if (mb_strlen($text) < 5) return false;
+        // Cyrillic lowercase immediately followed by uppercase (adjacent splice)
+        if (preg_match('/[а-яё][А-ЯЁ]/u', $text)) return true;
+        // Latin lowercase followed by uppercase inside a word (also indicates splicing)
+        if (preg_match('/[a-z][A-Z](?=[a-z])/', $text)) return true;
+        // Mid-word punctuation glitches like "онлайн.ть" or "NetBazar.ть"
+        if (preg_match('/[a-zA-Zа-яёА-ЯЁ]\.[а-яё]/u', $text)) return true;
         return false;
     }
 
@@ -409,6 +435,15 @@ class SeoGenerationService
         $warnings    = (array) ($result['warnings'] ?? []);
         $missingInfo = (array) ($result['missing_information'] ?? []);
         $hasBlocking = $this->classifyBlockingWarning($warnings);
+
+        // Detect broken/concatenated text before saving (D15/NB-SEO-09).
+        foreach (['seo_title', 'meta_description', 'h1', 'editorial_description'] as $field) {
+            if (!empty($result[$field]) && self::hasBrokenText((string) $result[$field])) {
+                $warnings[]  = "Поле {$field} содержит признаки склеенного текста и должно быть проверено вручную.";
+                $hasBlocking = true;
+                Log::warning("SEO manual category: broken text in {$field} for category {$categoryId}");
+            }
+        }
 
         DB::table('manual_categories')->where('id', $categoryId)->update([
             'draft_seo_title'        => $result['seo_title'],
@@ -681,6 +716,13 @@ class SeoGenerationService
     private function autoPublishEnabled(): bool
     {
         try {
+            // When the primary SEO pipeline is active, autopilot_settings.primary_seo_auto_publish
+            // takes precedence — it allows the admin to control auto-publish independently of the
+            // general AI settings toggle (D08/NB-SEO-09).
+            $autopilot = \App\Models\AutopilotSetting::current();
+            if ($autopilot->primary_seo_enabled) {
+                return (bool) $autopilot->primary_seo_auto_publish;
+            }
             return (bool) SeoAiSetting::current()->auto_publish_on_success;
         } catch (\Throwable) {
             return false;

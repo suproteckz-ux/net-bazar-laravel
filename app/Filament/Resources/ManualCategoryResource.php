@@ -412,7 +412,7 @@ html.dark .mc-warn-badge{background:#2d1515;border-color:#ef4444;color:#fca5a5;}
     {
         $title  = $record->seo_title    ?: ($record->name . ' — NetBazar');
         $desc   = $record->seo_description ?: 'Купите товары из категории ' . $record->name . ' по лучшим ценам на NetBazar.kz';
-        $url    = 'netbazar.kz/category/' . $record->slug;
+        $url    = 'net-bazar.kz/category/' . $record->slug;
 
         // If draft exists, show draft values in comparison
         $draftHint = '';

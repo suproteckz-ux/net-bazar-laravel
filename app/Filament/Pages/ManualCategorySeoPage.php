@@ -151,23 +151,25 @@ class ManualCategorySeoPage extends Page
             $total  = DB::table('manual_categories')->count();
             $active = DB::table('manual_categories')->where('is_active', true)->count();
 
+            // Use is_active=true as the common denominator across all counts (D10/NB-SEO-09).
+            // "published" = seo_status='published' (status is authoritative, same as SeoStatsWidget).
+            // "noSeo"     = active categories that are neither published nor have a pending draft.
             $published = DB::table('manual_categories')
+                ->where('is_active', true)
                 ->where('seo_status', 'published')
-                ->whereNotNull('seo_title')->where('seo_title', '!=', '')
-                ->whereNotNull('seo_description')->where('seo_description', '!=', '')
-                ->whereNotNull('h1')->where('h1', '!=', '')
                 ->count();
 
             $drafts = DB::table('manual_categories')
+                ->where('is_active', true)
                 ->where('seo_status', 'draft')
                 ->whereNotNull('draft_seo_title')->where('draft_seo_title', '!=', '')
                 ->count();
 
-            $withAnySeo = DB::table('manual_categories')
-                ->whereNotNull('seo_title')->where('seo_title', '!=', '')
+            $noSeo = DB::table('manual_categories')
+                ->where('is_active', true)
+                ->where(fn ($q) => $q->where('seo_status', '!=', 'published')->orWhereNull('seo_status'))
+                ->where(fn ($q) => $q->whereNull('draft_seo_title')->orWhere('draft_seo_title', ''))
                 ->count();
-
-            $noSeo = $active - $withAnySeo;
             $pct   = $active > 0 ? number_format($published / $active * 100, 1) : 0;
 
             $kpis = [
