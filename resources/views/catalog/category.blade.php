@@ -217,7 +217,7 @@
 
             {{-- SEO text block (from kaspi_category_overrides.seo_text) --}}
             @if($seoText)
-                <div class="nb-seo-text" style="margin-top:40px; padding-top:24px; border-top:1px solid var(--nb-border); font-size:14px; color:var(--nb-dim); line-height:1.7;">
+                <div class="nb-seo-text" style="margin-top:40px; padding-top:24px; border-top:1px solid var(--nb-border); font-size:16px; color:inherit; line-height:1.75;">
                     {!! nl2br(e($seoText)) !!}
                 </div>
             @endif

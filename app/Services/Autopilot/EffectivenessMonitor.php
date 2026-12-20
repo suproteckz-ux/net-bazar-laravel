@@ -22,7 +22,7 @@ class EffectivenessMonitor
     {
         $checked = 0;
 
-        AutopilotMonitoring::where('status', 'monitoring')
+        AutopilotMonitoring::whereNull('cp56_checked_at')->whereIn('status',['monitoring','insufficient_data','positive','neutral','negative'])
             ->with('optimization')
             ->get()
             ->each(function (AutopilotMonitoring $m) use (&$checked) {
@@ -60,10 +60,12 @@ class EffectivenessMonitor
             return;
         }
 
-        // The checkpoint window is [published_at + days - 6, published_at + days]
+        // Exclude publication day. Wait for the actual GSC watermark.
         $publishedAt = Carbon::parse($opt->published_at);
-        $wTo         = $publishedAt->copy()->addDays($days)->subDays(2); // GSC lag
-        $wFrom       = $wTo->copy()->subDays(6);
+        $wTo = $publishedAt->copy()->addDays($days);
+        $latest = DB::table('gsc_daily_stats')->where('gsc_setting_id',$gscId)->max('date');
+        if (($latest ?? now()->subDays(2)->toDateString()) < $wTo->toDateString()) return;
+        $wFrom = $wTo->copy()->subDays(min(28,$days)-1);
 
         try {
             $row = DB::table('gsc_page_stats')
@@ -86,7 +88,7 @@ class EffectivenessMonitor
             );
         } catch (\Throwable $e) {
             Log::warning("EffectivenessMonitor: DB query failed for cp{$days}", ['error' => $e->getMessage()]);
-            $this->writeCheckpoint($m, $days, null, null, null, null);
+            // Retry database failures during the next monitoring run.
         }
     }
 
@@ -111,8 +113,9 @@ class EffectivenessMonitor
 
         ['clicks' => $cpClicks, 'impressions' => $cpImps, 'position' => $cpPos, 'days' => $cpDays] = $checkpoint;
 
-        $baseClicks = $m->baseline_clicks;
-        $baseImps   = $m->baseline_impressions;
+        $fraction = min(28,$cpDays)/28;
+        $baseClicks = $m->baseline_clicks*$fraction;
+        $baseImps   = $m->baseline_impressions*$fraction;
         $basePos    = $m->baseline_position;
 
         // Never classify an early or empty window as a decline.

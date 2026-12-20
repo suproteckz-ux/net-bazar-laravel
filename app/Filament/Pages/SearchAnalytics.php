@@ -145,6 +145,9 @@ class SearchAnalytics extends Page
             Tabs::make('analytics_tabs')
                 ->visible(fn () => $this->validRange())
                 ->tabs([
+                    Tabs\Tab::make('Сопоставление URL')
+                        ->schema([\Filament\Forms\Components\Placeholder::make('mapping')
+                            ->hiddenLabel()->content(fn () => $this->renderMapping($setting))]),
                     Tabs\Tab::make('Запросы')
                         ->schema([
                             \Filament\Forms\Components\Placeholder::make('queries_table')
@@ -189,6 +192,27 @@ class SearchAnalytics extends Page
     }
 
     // ── Status bar ───────────────────────────────────────────────────────────
+
+    private function renderMapping(GscSetting $setting): HtmlString
+    {
+        if (!$this->validRange()) return new HtmlString('');
+        $data=app(\App\Services\Seo\IndexablePages::class)->coverage($setting->id,$this->dateFrom,$this->dateTo);
+        $html='<table style="width:100%;text-align:left"><thead><tr><th>Охват</th><th>Уникальных URL</th><th>Сопоставлено</th><th>Без привязки</th><th>Доля</th></tr></thead><tbody>';
+        foreach($data['summary'] as $label=>[$total,$mapped,$unknown,$pct]){
+            $html.="<tr><th>$label</th><td>$total</td><td>$mapped</td><td>$unknown</td><td>".($pct===null?'—':$pct.'%').'</td></tr>';
+        }
+        $html.='</tbody></table><p>Изменение доли за период ';
+        $cur=$data['summary']['Выбранный период'][3];
+        $prev=$data['summary']['Предыдущий период'][3];
+        $html.=($cur===null||$prev===null?'—':sprintf('%+.2f п. п.',$cur-$prev)).'</p>';
+        foreach($data['counts'] as $label=>$count) $html.="<span style='margin-right:1rem'>$label · $count</span>";
+        $html.='<p>Без привязки в истории или выбранном периоде</p>';
+        return new HtmlString($html.$this->alpineTable([
+            ['key'=>'page','label'=>'URL','num'=>false,'tr'=>true],
+            ['key'=>'type','label'=>'Тип','num'=>false,'tr'=>false],
+            ['key'=>'reason','label'=>'Причина','num'=>false,'tr'=>false],
+        ],$data['issues'],'mapping-'.$this->dateFrom.'-'.$this->dateTo));
+    }
 
     private function renderStatusBar(GscSetting $setting): HtmlString
     {
@@ -238,9 +262,9 @@ class SearchAnalytics extends Page
             ['Последний синк', $syncText],
         ];
 
-        $html = '<div style="display:flex;flex-wrap:wrap;gap:1rem;font-size:0.8125rem;color:#6b7280;padding:0.25rem 0">';
+        $html = '<div style="display:flex;flex-wrap:wrap;gap:1rem;font-size:1rem;color:inherit;padding:0.25rem 0">';
         foreach ($items as [$label, $value]) {
-            $html .= "<span><strong style=\"color:#374151\">{$label}:</strong>&nbsp;{$value}</span>";
+            $html .= "<span><strong style=\"color:inherit\">{$label}:</strong>&nbsp;{$value}</span>";
         }
         $html .= '</div>';
 
@@ -342,7 +366,7 @@ HTML);
         ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_UNESCAPED_UNICODE);
 
         $csvBtn = $showCsv
-            ? "<button @click=\"csv('{$csvFilename}')\" style=\"padding:0.375rem 0.75rem;background:#f3f4f6;border:1px solid #d1d5db;border-radius:0.375rem;font-size:0.8125rem;cursor:pointer\">↓ CSV</button>"
+            ? "<button @click=\"csv('{$csvFilename}')\" style=\"padding:0.375rem 0.75rem;background:#f3f4f6;border:1px solid #d1d5db;border-radius:0.375rem;font-size:0.9375rem;cursor:pointer\">↓ CSV</button>"
             : '';
 
         $searchBar = $showSearch ? <<<HTML
@@ -362,7 +386,7 @@ HTML);
 HTML : '';
 
         $filtersHtml = $showFilters ? <<<'HTML'
-  <div style="display:flex;align-items:center;gap:1rem;margin-bottom:0.75rem;flex-wrap:wrap;font-size:0.8125rem;color:#6b7280">
+  <div style="display:flex;align-items:center;gap:1rem;margin-bottom:0.75rem;flex-wrap:wrap;font-size:0.9375rem;color:#6b7280">
     <label style="display:flex;align-items:center;gap:0.375rem">Мин. показов:
       <input type="number" x-model.number="minImpr" min="0" @input="page=1"
              style="width:70px;padding:0.25rem 0.5rem;border:1px solid #d1d5db;border-radius:0.25rem"></label>
@@ -403,7 +427,7 @@ HTML : '';
       <tr>
         <template x-for="h in headers" :key="h.key">
           <th @click="sort(h.key)"
-              :style="'padding:0.625rem 0.75rem;font-size:0.75rem;font-weight:600;color:#374151;text-transform:uppercase;cursor:pointer;white-space:nowrap;border-bottom:2px solid #e5e7eb;user-select:none;text-align:'+(h.num?'right':'left')">
+              :style="'padding:0.625rem 0.75rem;font-size:0.75rem;font-weight:600;color:inherit;text-transform:uppercase;cursor:pointer;white-space:nowrap;border-bottom:2px solid #e5e7eb;user-select:none;text-align:'+(h.num?'right':'left')">
             <span x-text="h.label"></span>
             <span x-show="sortCol===h.key" x-text="sortDir==='asc'?'↑':'↓'" style="color:#6366f1;margin-left:2px"></span>
           </th>
@@ -417,7 +441,7 @@ HTML : '';
       <template x-for="(row,ri) in paged" :key="ri">
         <tr :style="ri%2===0?'background:#fff':'background:#f9fafb'">
           <template x-for="h in headers" :key="h.key">
-            <td :style="'padding:0.5rem 0.75rem;font-size:0.875rem;color:#374151;border-bottom:1px solid #f3f4f6;'+(h.num?'text-align:right;':'')+(h.tr!==false?'max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;':'')"
+            <td :style="'padding:0.5rem 0.75rem;font-size:0.875rem;color:inherit;border-bottom:1px solid #f3f4f6;'+(h.num?'text-align:right;':'')+(h.tr!==false?'max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;':'')"
                 :title="h.tr!==false?String(row[h.key]!=null?row[h.key]:''):''"
                 x-html="row[h.dk||h.key]!=null?String(row[h.dk||h.key]):'—'">
             </td>
@@ -520,7 +544,9 @@ HTML);
 
             $typeLabel = match ($r->entity_type) {
                 'product'  => 'Товар',
-                'category' => 'Категория',
+                'category' => 'Kaspi-категория',
+                'manual_category' => 'Ручная категория',
+                'page' => 'Коммерческая страница',
                 default    => 'Прочее',
             };
 
