@@ -97,7 +97,7 @@ class ListSeoProducts extends ListRecords
                     ]);
 
                     foreach ($skus as $sku) {
-                        GenerateProductSeoJob::dispatch($sku, $overwritePublished, $batch->id);
+                        GenerateProductSeoJob::enqueue($sku, $overwritePublished, $batch->id);
                     }
 
                     $autoPublish = false;

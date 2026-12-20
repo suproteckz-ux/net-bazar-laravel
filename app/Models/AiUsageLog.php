@@ -78,7 +78,7 @@ class AiUsageLog extends Model
 
     public static function todayCostUsd(): float
     {
-        $success = (float) static::where('status', 'success')
+        $success = (float) static::whereIn('status', ['success','error'])
             ->whereDate('created_at', today())
             ->sum('cost_usd');
 
@@ -93,7 +93,7 @@ class AiUsageLog extends Model
 
     public static function monthCostUsd(): float
     {
-        $success = (float) static::where('status', 'success')
+        $success = (float) static::whereIn('status', ['success','error'])
             ->whereYear('created_at', now()->year)
             ->whereMonth('created_at', now()->month)
             ->sum('cost_usd');

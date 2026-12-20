@@ -160,8 +160,7 @@ class ListCategories extends ListRecords
                     ]);
 
                     foreach ($categoryIds as $id) {
-                        GenerateCategorySeoJob::dispatch($id, $overwrite, $batch->id)
-                            ->onQueue('default');
+                        GenerateCategorySeoJob::enqueue($id, $overwrite, $batch->id);
                     }
 
                     $batch->update(['status' => 'running']);

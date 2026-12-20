@@ -675,8 +675,9 @@ class SeoProductResource extends Resource
                     ->action(function ($records) {
                         $count = 0;
                         foreach ($records as $record) {
-                            GenerateProductSeoJob::dispatch($record->sku, false);
-                            $count++;
+                            if (GenerateProductSeoJob::enqueue($record->sku, false)) {
+                                $count++;
+                            }
                         }
                         \Filament\Notifications\Notification::make()
                             ->title("Поставлено в очередь: {$count} товаров")

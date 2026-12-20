@@ -29,7 +29,9 @@ class GenerateCategorySeoJob implements ShouldQueue
         public readonly ?int   $batchId = null,
     ) {}
 
-    public function handle(SeoGenerationService $seoGen): void
+    use ReservesSeoEntity;
+
+    private function generate(SeoGenerationService $seoGen): void
     {
         if ($this->batchId) {
             $batchStatus = SeoGenerationBatch::where('id', $this->batchId)->value('status');
@@ -71,8 +73,7 @@ class GenerateCategorySeoJob implements ShouldQueue
         } catch (BudgetLimitException $e) {
             Log::info("GenerateCategorySeoJob: budget limit hit for category {$this->categoryId}, re-queuing for tomorrow");
             $this->delete();
-            static::dispatch($this->categoryId, $this->overwritePublished, $this->batchId)
-                ->delay(now()->addDay()->startOfDay()->addMinutes(rand(1, 60)));
+            $this->deferGeneration();
         } catch (\Throwable $e) {
             Log::error("GenerateCategorySeoJob failed: {$this->categoryId}", ['error' => $e->getMessage()]);
             $this->updateBatch('error');

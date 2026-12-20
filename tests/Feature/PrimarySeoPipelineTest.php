@@ -24,6 +24,18 @@ class PrimarySeoPipelineTest extends TestCase
 
     // ─── runDiscovery ─────────────────────────────────────────────────
 
+    public function test_shared_discovery_limit_and_duplicate_dispatch(): void
+    {
+        Queue::fake();
+        AutopilotSetting::current()->update(['daily_primary_limit'=>1]);
+        $this->insertProduct('NEW',['last_imported_at'=>now()]);
+        $pipeline = new PrimarySeoPipelineService();
+        $this->assertSame(1,$pipeline->runNewProductDetection()->dispatched);
+        $this->assertFalse(GenerateProductSeoJob::enqueue('NEW',false));
+        $this->assertSame(0,$pipeline->runDiscovery()->dispatched);
+        Queue::assertPushed(GenerateProductSeoJob::class,1);
+    }
+
     public function test_discovery_finds_products_without_seo(): void
     {
         Queue::fake();

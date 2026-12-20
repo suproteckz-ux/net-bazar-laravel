@@ -166,7 +166,7 @@ class GscDataSuitabilityChecker
 
             $mapped = (int) DB::table('gsc_page_stats')
                 ->where('gsc_setting_id', $settingId)
-                ->whereIn('entity_type', ['product', 'category'])
+                ->whereIn('entity_type', ['product', 'category','manual_category','page'])
                 ->distinct('page')
                 ->count('page');
 

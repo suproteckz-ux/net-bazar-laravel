@@ -86,6 +86,14 @@ class AutopilotOrchestrator
             foreach ($actionable as $opp) {
                 $key = "{$opp->entity_type}:{$opp->entity_id}";
 
+                $prefix = match ($opp->entity_type) {
+                    'product'=>'seo-generate-', 'manual_category'=>'seo-manual-cat-', default=>'seo-category-',
+                };
+                $reservation = \Illuminate\Support\Facades\Cache::lock($prefix.$opp->entity_id, 600);
+                if (!$reservation->get()) {
+                    $opp->markSkipped('Для страницы уже зарезервировано задание SEO');
+                    continue;
+                }
                 try {
                     // Idempotency: skip if this run already created an optimization for this entity
                     $existing = AutopilotOptimization::where('run_id', $run->id)
@@ -141,6 +149,8 @@ class AutopilotOrchestrator
                 } catch (\Throwable $e) {
                     $opp->markSkipped('Ошибка: ' . mb_substr($e->getMessage(), 0, 300));
                     Log::warning("Autopilot: optimization failed", ['opp' => $opp->id, 'error' => $e->getMessage()]);
+                } finally {
+                    $reservation->release();
                 }
             }
 

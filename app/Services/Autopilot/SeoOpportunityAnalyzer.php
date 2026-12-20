@@ -225,12 +225,16 @@ class SeoOpportunityAnalyzer
         $types = collect();
         if ($this->setting->optimize_products)   $types->push('product');
         if ($this->setting->optimize_categories) $types->push('category');
+        if ($this->setting->optimize_categories && $this->setting->manual_cat_seo_enabled) $types->push('manual_category');
         if ($types->isEmpty()) return collect();
 
         return DB::table('gsc_page_stats')
             ->where('gsc_setting_id', $gscId)
             ->whereBetween('date', [$from->toDateString(), $to->toDateString()])
             ->whereIn('entity_type', $types->toArray())
+            ->where(fn ($q) => $q->where('entity_type','!=','manual_category')->orWhereIn('entity_id',
+                DB::table('manual_categories')->where('is_active',true)->where('seo_status','published')
+                ->whereNotIn('id',DB::table('supplier_categories')->where('indexable',false)->select('manual_category_id'))->select('id')))
             ->where(function ($q) {
                 $q->where('entity_type','!=','product')->orWhereNotIn('entity_id',DB::table('supplier_products')->select('sku')->where('indexable',false));
             })
@@ -295,11 +299,11 @@ class SeoOpportunityAnalyzer
             ->toArray();
 
         $categoryIds = DB::table('autopilot_optimizations as ao')
-            ->where('ao.entity_type', 'category')
+            ->whereIn('ao.entity_type', ['category','manual_category'])
             ->where('ao.status', 'published')
             ->where('ao.published_at', '>=', now()->subDays($minDays))
-            ->pluck('ao.entity_id')
-            ->map(fn ($id) => "category:{$id}")
+            ->get(['ao.entity_type','ao.entity_id'])
+            ->map(fn ($row) => $row->entity_type.':'.$row->entity_id)
             ->toArray();
 
         // Also block entities with recent rejection history to prevent repeated

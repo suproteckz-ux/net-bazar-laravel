@@ -72,7 +72,7 @@ class EffectivenessMonitor
                 ->whereBetween('date', [$wFrom->toDateString(), $wTo->toDateString()])
                 ->selectRaw(
                     'SUM(clicks) as clicks, SUM(impressions) as impressions,
-                     SUM(clicks)/NULLIF(SUM(impressions),0) as ctr,
+                     1.0*SUM(clicks)/NULLIF(SUM(impressions),0) as ctr,
                      SUM(impressions*position)/NULLIF(SUM(impressions),0) as position'
                 )
                 ->first();
@@ -115,13 +115,13 @@ class EffectivenessMonitor
         $baseImps   = $m->baseline_impressions;
         $basePos    = $m->baseline_position;
 
-        // Insufficient data: checkpoint has 0 impressions and baseline also low
-        if ($cpImps === null || ($cpImps === 0 && $baseImps < 5)) {
+        // Never classify an early or empty window as a decline.
+        if ($cpDays < 14 || $cpImps < 5 || $baseImps < 5 || $cpClicks === null || $baseClicks < 1) {
             $status = 'insufficient_data';
         } else {
             $clicksDelta = $baseClicks > 0 ? ($cpClicks - $baseClicks) / $baseClicks : 0;
             $impsDelta   = $baseImps   > 0 ? ($cpImps   - $baseImps)   / $baseImps   : 0;
-            $posDelta    = $basePos    > 0 ? $basePos   - $cpPos       : 0; // positive = improved
+            $posDelta    = $basePos > 0 && $cpPos > 0 ? $basePos   - $cpPos       : 0; // positive = improved
 
             $isPositive = $clicksDelta >= self::POSITIVE_CLICKS_DELTA
                 && ($impsDelta >= self::POSITIVE_IMPRESSIONS_DELTA || $posDelta >= self::POSITIVE_POSITION_DELTA);

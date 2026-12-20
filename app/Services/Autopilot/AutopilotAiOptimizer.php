@@ -74,8 +74,6 @@ class AutopilotAiOptimizer
         $systemMsg = $this->setting->system_prompt_autopilot ?? $this->defaultSystemPrompt();
         $userMsg   = $this->buildUserPrompt($opp, $entityData, $currentSeo, $gscQueries, $mergedScenarios);
 
-        $this->checkBudget($model, $systemMsg, $userMsg);
-
         return $this->callApi($model, $systemMsg, $userMsg, $opp, $gscQueries);
     }
 
@@ -97,7 +95,10 @@ class AutopilotAiOptimizer
             throw new \RuntimeException('OpenAI API ключ не задан в «Настройки AI».');
         }
 
-        $reservationId = $this->reserve($model, $opp->entity_type, $opp->entity_id, $system, $user);
+        $reservationId = Cache::lock('seo-budget-check', 10)->block(5, function () use ($model, $opp, $system, $user) {
+            $this->checkBudget($model, $system, $user);
+            return $this->reserve($model, $opp->entity_type, $opp->entity_id, $system, $user);
+        });
         $attempt       = 0;
         $lastError     = null;
         $start         = microtime(true);
@@ -134,7 +135,7 @@ class AutopilotAiOptimizer
 
                 $finishReason = $resp->json('choices.0.finish_reason', 'stop');
                 if ($finishReason === 'refusal') {
-                    $this->resolveReservation($reservationId, 0, 0, $model, 'error', 'Refusal');
+                    $this->resolveReservation($reservationId, $inputTokens ?? 0, $outputTokens ?? 0, $model, 'error', 'Refusal');
                     throw new \RuntimeException('AI отказался от генерации (refusal).');
                 }
 
@@ -142,7 +143,7 @@ class AutopilotAiOptimizer
                 $parsed  = json_decode($content, true);
 
                 if (!is_array($parsed)) {
-                    $this->resolveReservation($reservationId, 0, 0, $model, 'error', 'Invalid JSON');
+                    $this->resolveReservation($reservationId, $inputTokens ?? 0, $outputTokens ?? 0, $model, 'error', 'Invalid JSON');
                     throw new \RuntimeException('AI вернул не-JSON ответ.');
                 }
 
@@ -177,7 +178,7 @@ class AutopilotAiOptimizer
         }
 
         $errMsg = $lastError?->getMessage() ?? 'Unknown error';
-        $this->resolveReservation($reservationId, 0, 0, $model, 'error', $errMsg);
+        $this->resolveReservation($reservationId, $inputTokens ?? 0, $outputTokens ?? 0, $model, 'error', $errMsg);
         Log::error('AutopilotAI: generation failed', ['entity_id' => $opp->entity_id, 'error' => $errMsg]);
         throw new \RuntimeException("Autopilot AI генерация не удалась: {$errMsg}");
     }
@@ -199,13 +200,12 @@ class AutopilotAiOptimizer
             );
         }
 
-        $lock = Cache::lock('autopilot-budget-check', 10);
-        $lock->get();
-        try {
-            $this->checkAutopilotBudget($estimated);
-        } finally {
-            $lock->release();
+        $limits = \App\Models\SeoAiSetting::current();
+        if (($limits->daily_limit_usd > 0 && AiUsageLog::todayCostUsd() + $estimated > $limits->daily_limit_usd)
+            || ($limits->monthly_limit_usd > 0 && AiUsageLog::monthCostUsd() + $estimated > $limits->monthly_limit_usd)) {
+            throw new BudgetLimitException('Исчерпан общий бюджет SEO.');
         }
+        $this->checkAutopilotBudget($estimated);
     }
 
     private function checkAutopilotBudget(float $estimated): void
@@ -213,7 +213,8 @@ class AutopilotAiOptimizer
         // Autopilot daily budget
         if ((float)($this->setting->daily_budget_usd) > 0) {
             $spent = AiUsageLog::where('entity_type', 'like', 'autopilot-%')
-                ->where('status', 'success')
+                ->where(fn ($q) => $q->whereIn('status',['success','error'])
+                    ->orWhere(fn ($r) => $r->where('status','reserved')->where('created_at','>=',now()->subMinutes(10))))
                 ->whereDate('created_at', today())
                 ->sum('cost_usd');
             if ($spent + $estimated > (float) $this->setting->daily_budget_usd) {
@@ -225,7 +226,8 @@ class AutopilotAiOptimizer
         // Autopilot monthly budget
         if ((float)($this->setting->monthly_budget_usd) > 0) {
             $spent = AiUsageLog::where('entity_type', 'like', 'autopilot-%')
-                ->where('status', 'success')
+                ->where(fn ($q) => $q->whereIn('status',['success','error'])
+                    ->orWhere(fn ($r) => $r->where('status','reserved')->where('created_at','>=',now()->subMinutes(10))))
                 ->whereYear('created_at', now()->year)
                 ->whereMonth('created_at', now()->month)
                 ->sum('cost_usd');
@@ -252,13 +254,13 @@ class AutopilotAiOptimizer
                 'model'          => $model,
                 'input_tokens'   => 0,
                 'output_tokens'  => 0,
-                'cost_usd'       => $estimated,
+                'cost_usd'       => $estimated * ($this->retries + 1),
                 'status'         => 'reserved',
                 'prompt_version' => self::PROMPT_VERSION,
             ]);
             return $log->id;
-        } catch (\Throwable) {
-            return null;
+        } catch (\Throwable $e) {
+            throw new \RuntimeException('Не удалось зарезервировать бюджет SEO', 0, $e);
         }
     }
 
@@ -289,6 +291,10 @@ class AutopilotAiOptimizer
                     ->first();
                 return $p ? (array) $p : ['name' => $entityId];
             }
+            if ($entityType === 'manual_category') {
+                return (array) DB::table('manual_categories as m')->leftJoin('manual_categories as p','p.id','=','m.parent_id')
+                    ->where('m.id',$entityId)->select('m.name','p.name as parent_name')->first();
+            }
             // category
             $c = DB::table('kaspi_categories as kc')
                 ->leftJoin('kaspi_category_overrides as kco', 'kco.category_id', '=', 'kc.id')
@@ -310,6 +316,10 @@ class AutopilotAiOptimizer
                     ->select('seo_title', 'meta_description', 'h1')
                     ->first();
                 return $row ? array_filter((array) $row) : [];
+            }
+            if ($entityType === 'manual_category') {
+                return (array) DB::table('manual_categories')->where('id',$entityId)
+                    ->select('seo_title','seo_description as meta_description','h1')->first();
             }
             $row = DB::table('kaspi_category_overrides')
                 ->where('category_id', $entityId)

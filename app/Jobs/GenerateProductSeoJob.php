@@ -28,7 +28,9 @@ class GenerateProductSeoJob implements ShouldQueue
         public readonly ?int   $batchId = null,
     ) {}
 
-    public function handle(SeoGenerationService $seoGen): void
+    use ReservesSeoEntity;
+
+    private function generate(SeoGenerationService $seoGen): void
     {
         // Check for batch cancellation / pause before doing any work
         if ($this->batchId) {
@@ -78,8 +80,7 @@ class GenerateProductSeoJob implements ShouldQueue
             // Stagger re-schedule by 1–60 min after midnight to avoid a thundering herd.
             Log::info("GenerateProductSeoJob: budget limit hit for {$this->sku}, re-queuing for tomorrow");
             $this->delete();
-            static::dispatch($this->sku, $this->overwritePublished, $this->batchId)
-                ->delay(now()->addDay()->startOfDay()->addMinutes(rand(1, 60)));
+            $this->deferGeneration();
         } catch (\Throwable $e) {
             Log::error("GenerateProductSeoJob failed: {$this->sku}", ['error' => $e->getMessage()]);
             $this->updateBatch('error');

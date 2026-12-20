@@ -35,6 +35,12 @@ class PrimarySeoPipelineService
      */
     public function runDiscovery(bool $isAuto = false): PrimarySeodiscoveryRun
     {
+        return \Illuminate\Support\Facades\Cache::lock('seo-primary-discovery', 600)
+            ->block(10, fn () => $this->lockedRunDiscovery($isAuto));
+    }
+
+    private function lockedRunDiscovery(bool $isAuto = false): PrimarySeodiscoveryRun
+    {
         $run = PrimarySeodiscoveryRun::create([
             'type'       => 'catalog',
             'status'     => 'running',
@@ -108,18 +114,18 @@ class PrimarySeoPipelineService
 
                 foreach ($rows as $row) {
                     $found++;
-                    if ($dispatched >= $remaining) {
+                    if ($found > $remaining) {
                         $skipped++;
                         continue;
                     }
-                    GenerateProductSeoJob::dispatch($row->sku, false, $batch?->id)
-                        ->onQueue('default');
-                    $dispatched++;
+                    if (GenerateProductSeoJob::enqueue($row->sku, false, $batch?->id)) {
+                        $dispatched++;
+                    }
                 }
 
                 $cursor = $rows->last()->sku;
 
-                if ($dispatched >= $remaining) break;
+                if ($found >= $remaining) break;
             }
 
             $run->markCompleted([
@@ -146,6 +152,12 @@ class PrimarySeoPipelineService
      */
     public function runNewProductDetection(): PrimarySeodiscoveryRun
     {
+        return \Illuminate\Support\Facades\Cache::lock('seo-primary-discovery', 600)
+            ->block(10, fn () => $this->lockedRunNewProductDetection());
+    }
+
+    private function lockedRunNewProductDetection(): PrimarySeodiscoveryRun
+    {
         $run = PrimarySeodiscoveryRun::create([
             'type'       => 'new_products',
             'status'     => 'running',
@@ -171,13 +183,13 @@ class PrimarySeoPipelineService
             $found      = count($skus);
             $dispatched = 0;
 
-            if ($found > 0) {
-                $limit = min($found, (int) ($this->settings->daily_primary_limit ?? 500));
+            if (($limit = min($found, $this->remainingSlotsToday())) > 0) {
                 $batch = $this->createBatch($limit);
 
                 foreach (array_slice($skus, 0, $limit) as $sku) {
-                    GenerateProductSeoJob::dispatch($sku, false, $batch->id)->onQueue('default');
-                    $dispatched++;
+                    if (GenerateProductSeoJob::enqueue($sku, false, $batch->id)) {
+                        $dispatched++;
+                    }
                 }
             }
 
@@ -200,6 +212,12 @@ class PrimarySeoPipelineService
      * Excludes empty categories (no products at all, including children).
      */
     public function runManualCategoryDiscovery(bool $isAuto = false, bool $manual = true): PrimarySeodiscoveryRun
+    {
+        return \Illuminate\Support\Facades\Cache::lock('seo-primary-discovery', 600)
+            ->block(10, fn () => $this->lockedRunManualCategoryDiscovery($isAuto, $manual));
+    }
+
+    private function lockedRunManualCategoryDiscovery(bool $isAuto = false, bool $manual = true): PrimarySeodiscoveryRun
     {
         $run = PrimarySeodiscoveryRun::create([
             'type'       => $manual ? 'manual_categories' : 'kaspi_categories',
@@ -247,8 +265,9 @@ class PrimarySeoPipelineService
                 ]);
 
                 foreach (array_slice($nonEmpty, 0, $toDispatch) as $catId) {
-                    ($manual ? GenerateManualCategorySeoJob::class : \App\Jobs\GenerateCategorySeoJob::class)::dispatch($catId, false, $batch->id)->onQueue('default');
-                    $dispatched++;
+                    if (($manual ? GenerateManualCategorySeoJob::class : \App\Jobs\GenerateCategorySeoJob::class)::enqueue($catId, false, $batch->id)) {
+                        $dispatched++;
+                    }
                 }
             }
 
@@ -273,7 +292,7 @@ class PrimarySeoPipelineService
     {
         $limit = (int) ($this->settings->daily_primary_limit ?? 500);
 
-        $dispatchedToday = PrimarySeodiscoveryRun::where('type', 'catalog')
+        $dispatchedToday = PrimarySeodiscoveryRun::whereIn('type', ['catalog','manual_categories','kaspi_categories','new_products'])
             ->whereDate('started_at', today())
             ->whereIn('status', ['running', 'completed'])
             ->sum('dispatched');

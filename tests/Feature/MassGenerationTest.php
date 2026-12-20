@@ -255,6 +255,17 @@ class MassGenerationTest extends TestCase
         $this->assertEquals(0.0, $cost, 'Stale (>10 min) reservations must not count toward budget limit');
     }
 
+    public function test_billed_rejection_is_counted_in_both_limits(): void
+    {
+        DB::table('ai_usage_logs')->insert([
+            'entity_type'=>'autopilot-category','entity_id'=>'rejected','provider'=>'openai',
+            'model'=>'gpt-4o-mini','input_tokens'=>500,'output_tokens'=>300,
+            'cost_usd'=>0.0025,'status'=>'error','created_at'=>now(),
+        ]);
+        $this->assertEqualsWithDelta(0.0025, AiUsageLog::todayCostUsd(),0.00001);
+        $this->assertEqualsWithDelta(0.0025, AiUsageLog::monthCostUsd(),0.00001);
+    }
+
     public function test_success_cost_always_counted(): void
     {
         DB::table('ai_usage_logs')->insert([

@@ -92,6 +92,14 @@ class AutopilotPublisher
 
             if ($opt->entity_type === 'product') {
                 $this->publishProduct($opt->entity_id, $changes);
+            } elseif ($opt->entity_type === 'manual_category') {
+                $manual = DB::table('manual_categories')->where('id',$opt->entity_id)->where('is_active',1)
+                    ->whereNotIn('id',DB::table('supplier_categories')->where('indexable',false)->select('manual_category_id'));
+                if (!(clone $manual)->lockForUpdate()->exists()) {
+                    throw new \RuntimeException('Категория недоступна для оптимизации');
+                }
+                $manual->update(['seo_title'=>$changes['seo_title'],'seo_description'=>$changes['meta_description'],
+                    'h1'=>$changes['h1'],'seo_status'=>'published','updated_at'=>now()]);
             } else {
                 $this->publishCategory($opt->entity_id, $changes);
             }
@@ -225,6 +233,9 @@ class AutopilotPublisher
                     ->where('sku', $entityId)
                     ->select('seo_title', 'meta_description', 'h1')
                     ->first();
+            } elseif ($entityType === 'manual_category') {
+                $row = DB::table('manual_categories')->where('id',$entityId)
+                    ->select('seo_title','seo_description as meta_description','h1')->first();
             } else {
                 $row = DB::table('kaspi_category_overrides')
                     ->where('category_id', $entityId)

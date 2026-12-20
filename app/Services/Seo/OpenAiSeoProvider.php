@@ -145,12 +145,12 @@ class OpenAiSeoProvider implements SeoAiProvider
 
                 if ($finishReason === 'refusal') {
                     $refusalMsg = $response->json('choices.0.message.refusal', '');
-                    $this->resolveReservation($reservationId, 0, 0, 'error', 'Refusal: ' . $refusalMsg);
+                    $this->resolveReservation($reservationId, $inputTokens, $outputTokens, 'error', 'Refusal: ' . $refusalMsg);
                     throw new \RuntimeException('AI отказался от генерации: ' . mb_substr($refusalMsg, 0, 200));
                 }
 
                 if ($finishReason === 'length') {
-                    $this->resolveReservation($reservationId, 0, 0, 'error', 'finish_reason=length');
+                    $this->resolveReservation($reservationId, $inputTokens, $outputTokens, 'error', 'finish_reason=length');
                     throw new \RuntimeException('AI ответ обрезан (finish_reason=length). Уменьшите max_tokens или сократите промпт.');
                 }
 
@@ -158,7 +158,7 @@ class OpenAiSeoProvider implements SeoAiProvider
                 $parsed  = json_decode($content, true);
 
                 if (!is_array($parsed)) {
-                    $this->resolveReservation($reservationId, 0, 0, 'error', 'Invalid JSON response');
+                    $this->resolveReservation($reservationId, $inputTokens, $outputTokens, 'error', 'Invalid JSON response');
                     throw new \RuntimeException('AI вернул не-JSON ответ: ' . mb_substr($content, 0, 200));
                 }
 
@@ -205,7 +205,7 @@ class OpenAiSeoProvider implements SeoAiProvider
 
         $errMsg = $lastError?->getMessage();
         if (!$leaveReservation) {
-            $this->resolveReservation($reservationId, 0, 0, 'error', $errMsg);
+            $this->resolveReservation($reservationId, $inputTokens ?? 0, $outputTokens ?? 0, 'error', $errMsg);
         }
 
         Log::error('SEO AI: generation failed', ['entity_id' => $entityId, 'error' => $errMsg]);
@@ -228,7 +228,9 @@ class OpenAiSeoProvider implements SeoAiProvider
                         * ($this->retries + 1);
 
         $lock     = Cache::lock('seo-budget-check', 10);
-        $acquired = $lock->get();
+        if (!$lock->block(5)) {
+            throw new \RuntimeException('Не удалось получить блокировку бюджета');
+        }
         try {
             if ($this->dailyLimit > 0) {
                 $today = AiUsageLog::todayCostUsd();
@@ -258,18 +260,11 @@ class OpenAiSeoProvider implements SeoAiProvider
                 'prompt_version' => self::PROMPT_VERSION,
             ]);
             return $log->id;
-        } catch (\RuntimeException $e) {
-            throw $e;
-        } catch (\Throwable) {
-            return null; // non-fatal — generation continues without reservation tracking
         } finally {
-            if ($acquired) {
-                $lock->release();
-            }
+            $lock->release();
         }
     }
 
-    // Cyrillic text: ~3-4 chars per token; use 3.5 for a conservative estimate
     private function estimateInputTokens(string $systemMsg, string $prompt): int
     {
         return (int) ceil((mb_strlen($systemMsg) + mb_strlen($prompt)) / 3.5);

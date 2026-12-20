@@ -51,7 +51,7 @@ class GenerateSeo extends Command
                     return 1;
                 }
             } else {
-                GenerateProductSeoJob::dispatch($sku, (bool) $this->option('overwrite'));
+                GenerateProductSeoJob::enqueue($sku, (bool) $this->option('overwrite'));
                 $this->info("Задача поставлена в очередь: {$sku}");
             }
 
@@ -106,7 +106,7 @@ class GenerateSeo extends Command
             }
         } else {
             foreach ($skus as $sku) {
-                GenerateProductSeoJob::dispatch($sku, (bool) $this->option('overwrite'));
+                GenerateProductSeoJob::enqueue($sku, (bool) $this->option('overwrite'));
             }
             $this->info("{$count} задач добавлено в очередь.");
         }

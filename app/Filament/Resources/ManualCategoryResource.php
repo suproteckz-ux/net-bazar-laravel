@@ -303,7 +303,7 @@ class ManualCategoryResource extends Resource
                     ->modalDescription('AI сгенерирует черновик SEO-данных. Результат сохранится как черновик для проверки.')
                     ->action(function (ManualCategory $record): void {
                         try {
-                            GenerateManualCategorySeoJob::dispatch($record->id, false)->onQueue('default');
+                            GenerateManualCategorySeoJob::enqueue($record->id, false);
                             Notification::make()
                                 ->title('SEO-генерация поставлена в очередь')
                                 ->body('Черновик появится через несколько секунд. Обновите страницу.')
@@ -355,8 +355,9 @@ class ManualCategoryResource extends Resource
                         ->action(function (Collection $records): void {
                             $count = 0;
                             foreach ($records as $record) {
-                                GenerateManualCategorySeoJob::dispatch($record->id, false)->onQueue('default');
-                                $count++;
+                                if (GenerateManualCategorySeoJob::enqueue($record->id, false)) {
+                                    $count++;
+                                }
                             }
                             Notification::make()
                                 ->title("Поставлено в очередь: {$count} категорий")

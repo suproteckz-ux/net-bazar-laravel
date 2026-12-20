@@ -182,8 +182,9 @@ class ManualCategorySeoPage extends Page
 
                         $dispatched = 0;
                         foreach (array_slice($categories, 0, $toDispatch) as $catId) {
-                            GenerateManualCategorySeoJob::dispatch($catId, true, $batch->id)->onQueue('default');
-                            $dispatched++;
+                            if (GenerateManualCategorySeoJob::enqueue($catId, true, $batch->id)) {
+                                $dispatched++;
+                            }
                         }
 
                         Notification::make()
