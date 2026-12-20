@@ -244,4 +244,46 @@ class SupplierImportTest extends TestCase
             $this->app->useStoragePath($previous);
         }
     }
+
+    public function test_daily_offers_are_atomic_scoped_and_idempotent(): void
+    {
+        $this->putJson($this->api.'categories', $this->body() + ['categories' => $this->pilot()])->assertOk();
+        foreach ($this->items as &$item) {
+            $item['observed_at'] = date('Y-m-d H:i:sP', time() - 60);
+        }
+        unset($item);
+        $this->putJson($this->api.'products', $this->body() + ['entries' => $this->items])->assertOk();
+        $url = $this->api.'daily';
+        config(['suppliers.io.mode' => 'off', 'suppliers.io.offers_hash' => '']);
+        $this->getJson($url)->assertNotFound();
+        $secret = Str::random(64);
+        config(['suppliers.io.offers_hash' => hash('sha256', $secret)]);
+        $this->getJson($url)->assertForbidden();
+        $this->withToken($secret)->getJson($url)->assertOk()->assertJsonCount(5, 'ids');
+        $this->putJson($this->api.'products', [])->assertStatus(404);
+        $before = DB::table('products')->orderBy('sku')->get();
+        $body = ['operation_id' => (string) Str::uuid(), 'observed_at' => date('Y-m-d H:i:sP'), 'entries' => array_map(fn ($item) => ['external_id' => $item['external_id'], 'quantity' => $item['offer']['quantity'], 'price_kzt' => 1000], $this->items)];
+        $body['entries'][0]['quantity'] = 3;
+        $body['entries'][1]['price_kzt'] = 1050;
+        $bad = $body;
+        array_pop($bad['entries']);
+        $this->patchJson($url, $bad)->assertConflict();
+        $bad = $body;
+        $bad['entries'][4] = $bad['entries'][0];
+        $this->patchJson($url, $bad)->assertConflict();
+        $bad = $body;
+        $bad['entries'][3]['name'] = 'forbidden';
+        $this->patchJson($url, $bad)->assertUnprocessable();
+        $bad = $body;
+        $bad['entries'][1]['quantity'] = 0;
+        $this->patchJson($url, $bad)->assertUnprocessable();
+        $this->assertEquals($before, DB::table('products')->orderBy('sku')->get());
+        $receipt = $this->patchJson($url, $body)->assertOk()->assertJson(['received' => 5, 'prices' => 1, 'stocks' => 1, 'skipped' => 3])->json();
+        $this->patchJson($url, $body)->assertExactJson($receipt);
+        $this->patchJson($url, $bad)->assertConflict();
+        $this->assertDatabaseHas('stock_pp3', ['sku' => $this->items[0]['sku'], 'quantity' => 3]);
+        $this->assertDatabaseHas('products', ['sku' => $this->items[1]['sku'], 'price_kzt' => 1050]);
+        $clean = fn ($p) => array_diff_key((array) $p, array_flip(['quantity', 'price_kzt', 'last_imported_at']));
+        $this->assertEquals($before->map($clean), DB::table('products')->orderBy('sku')->get()->map($clean));
+    }
 }

@@ -29,3 +29,5 @@ Route::prefix('suppliers/io')->middleware([\App\Http\Middleware\SupplierAuth::cl
         Route::put('products', 'products');
         Route::patch('offers', 'offers');
     });
+Route::match(['get', 'patch'], 'suppliers/io/daily', \App\Http\Controllers\Api\DailyOffersController::class)
+    ->middleware('throttle:30,1,io05');
