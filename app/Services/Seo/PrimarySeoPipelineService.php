@@ -53,6 +53,21 @@ class PrimarySeoPipelineService
         ]);
 
         try {
+            if ($this->settings->primary_seo_auto_publish) {
+                $ready = \App\Models\ProductSeoOverride::query()->where('status','draft')->where('ai_generated',true)
+                    ->where('has_blocking_warnings',false)
+                    ->whereIn('sku', DB::table('products')->where('present',1)->whereNotNull('url_slug')->select('sku'))
+                    ->whereNotIn('sku',DB::table('supplier_products')->where('indexable',false)->select('sku'));
+                foreach ($ready->get() as $draft) {
+                    if (!$draft->isComplete()) continue;
+                    DB::transaction(function()use($draft){
+                        $fresh=\App\Models\ProductSeoOverride::where('sku',$draft->sku)->lockForUpdate()->first();
+                        if(!$fresh || !$fresh->ai_generated || $fresh->status!=='draft' || !$fresh->isComplete() || $fresh->has_blocking_warnings)return;
+                        foreach(['seo_title','meta_description','h1'] as $key)if(SeoGenerationService::hasBrokenText($fresh->$key))return;
+                        app(SeoGenerationService::class)->publishSku($fresh->sku,'autopilot',false);
+                    });
+                }
+            }
             $remaining = $this->remainingSlotsToday();
 
             if ($remaining <= 0) {
@@ -82,7 +97,9 @@ class PrimarySeoPipelineService
                 ->whereNotNull('p.url_slug')
                 ->where(function ($q) {
                     $q->whereNull('pso.sku')
-                      ->orWhere('pso.status', 'draft')
+                      ->orWhere(fn ($d) => $d->where('pso.status','draft')->where('pso.ai_generated',true)
+                          ->where('pso.has_blocking_warnings',false)
+                          ->where(fn ($missing) => $missing->whereNull('pso.seo_title')->orWhereNull('pso.h1')->orWhereNull('pso.meta_description')))
                       ->orWhere(function ($q2) {
                           $q2->where('pso.status', 'published')
                              ->where(fn ($q3) =>

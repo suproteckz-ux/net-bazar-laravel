@@ -255,6 +255,23 @@ class MassGenerationTest extends TestCase
         $this->assertEquals(0.0, $cost, 'Stale (>10 min) reservations must not count toward budget limit');
     }
 
+    public function test_concurrent_reservation_counts_towards_batch_cap(): void
+    {
+        \Illuminate\Support\Facades\Http::preventStrayRequests();
+        \App\Models\SeoAiSetting::current()->update(['job_limit_usd'=>0.01,'model'=>'gpt-4o-mini']);
+        DB::table('ai_usage_logs')->insert(['entity_type'=>'product','entity_id'=>'part1','provider'=>'openai',
+            'model'=>'gpt-4o-mini','input_tokens'=>0,'output_tokens'=>0,'cost_usd'=>0.01,'seo_batch_id'=>32,'status'=>'reserved','created_at'=>now()]);
+        \Illuminate\Support\Facades\Context::addHidden('seo_batch_id',32);
+        try{
+            $provider=new \App\Services\Seo\OpenAiSeoProvider();
+            $this->expectExceptionMessage('Достигнут лимит пакетного задания SEO');
+            (new \ReflectionMethod($provider,'checkAndReserve'))->invoke($provider,'product','part2','system','prompt');
+        }finally{
+            \Illuminate\Support\Facades\Context::forgetHidden('seo_batch_id');
+            $this->assertDatabaseCount('ai_usage_logs',1);
+        }
+    }
+
     public function test_billed_rejection_is_counted_in_both_limits(): void
     {
         DB::table('ai_usage_logs')->insert([

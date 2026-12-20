@@ -64,11 +64,14 @@ final class CategoryScope
         $pending = [];
         foreach ($query->get() as $row) {
             $id = $row->id;
+            if (($row->seo_status ?? null) === 'published' && ! empty($row->draft_seo_title)) {
+                continue;
+            }
             if (! empty($row->draft_seo_title)) {
                 if ($auto && self::validDraft($row) && self::products($manual, self::ids($manual, $id))->exists()) {
                     DB::transaction(function () use ($manual, $id, $service, $row) {
                         $fresh = DB::table($manual ? 'manual_categories' : 'kaspi_category_overrides')->where($manual ? 'id' : 'category_id', $id)->lockForUpdate()->first();
-                        if (! $fresh || ! self::validDraft($fresh) || $fresh->draft_seo_title !== $row->draft_seo_title) {
+                        if (! $fresh || $fresh->seo_status === 'published' || ! self::validDraft($fresh) || $fresh->draft_seo_title !== $row->draft_seo_title) {
                             return;
                         }
                         if ($manual) {
@@ -84,7 +87,7 @@ final class CategoryScope
             if (($row->seo_status ?? '') === 'published' && filled($row->seo_title) && filled($row->h1) && filled($manual ? $row->seo_description : $row->meta_description)) {
                 continue;
             }
-            if (self::products($manual,self::ids($manual,$id))->exists()) {
+            if (self::products($manual, self::ids($manual, $id))->exists()) {
                 $pending[] = $id;
             }
         }

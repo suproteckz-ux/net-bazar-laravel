@@ -48,7 +48,7 @@ class SeoGenerationService
             ->leftJoin('supplier_products as sp','sp.sku','=','p.sku')
             ->where('p.sku', $sku)
             ->select(
-                'p.sku', 'p.name', 'p.brand', 'p.editorial_description',
+                'p.sku', 'p.name', 'p.brand', 'p.editorial_description', 'sp.article',
                 DB::raw('COALESCE(sp.description,kc.description) as kaspi_description'),
                 DB::raw('COALESCE(sp.attributes,kc.attributes_json) as attributes_json'),
             )
@@ -102,6 +102,7 @@ class SeoGenerationService
         $productData = [
             'name'                 => $product->name,
             'sku'                  => $product->sku,
+            'article' => $product->article,
             'brand'                => $product->brand,
             'category'             => $categoryDisplayName ?: ($categoryRow?->name ?? ''),
             'category_path'        => $categoryRow?->path ?? '',
@@ -118,6 +119,9 @@ class SeoGenerationService
         $missingInfo      = (array) ($result['missing_information'] ?? []);
         $hasBlocking      = $this->classifyBlockingWarning($warnings);
 
+        foreach (['seo_title','meta_description','h1','editorial_description'] as $key) {
+            if (blank($result[$key] ?? null)) $hasBlocking=true;
+        }
         // Detect broken/concatenated text before saving (D15/NB-SEO-09).
         foreach (['seo_title', 'meta_description', 'h1', 'editorial_description'] as $field) {
             if (!empty($result[$field]) && self::hasBrokenText((string) $result[$field])) {
@@ -275,6 +279,12 @@ class SeoGenerationService
         $missingInfo = (array) ($result['missing_information'] ?? []);
         $hasBlocking = $this->classifyBlockingWarning($warnings);
 
+        foreach (['seo_title','meta_description','h1','editorial_description'] as $field) {
+            if (blank($result[$field] ?? null) || self::hasBrokenText($result[$field])) {
+                $hasBlocking=true;
+                $warnings[]='Требует проверки поле '.$field;
+            }
+        }
         // Save to DRAFT columns — live SEO (seo_title, meta_description, h1, seo_text) is not
         // touched until the owner explicitly publishes the draft via publishCategoryDraft().
         DB::table('kaspi_category_overrides')->updateOrInsert(
@@ -323,8 +333,6 @@ class SeoGenerationService
      */
     public function generateForManualCategory(int $categoryId, bool $overwritePublished = false, ?\Closure $cancelCheck = null): ManualCategory
     {
-        $this->checkCostLimits();
-
         $category = DB::table('manual_categories as mc')
             ->leftJoin('manual_categories as parent', 'parent.id', '=', 'mc.parent_id')
             ->where('mc.id', $categoryId)
@@ -350,7 +358,7 @@ class SeoGenerationService
         // a ready draft but was not auto-published (e.g. auto_publish was off at generation time).
         if (!$overwritePublished
             && !empty($category->draft_seo_title)
-            && !$category->has_blocking_warnings
+            && CategoryScope::validDraft($category)
         ) {
             Log::info("Manual category {$categoryId}: publishing existing draft without AI call.");
             if ($this->autoPublishCategoriesEnabled()) {
@@ -359,6 +367,8 @@ class SeoGenerationService
             return ManualCategory::findOrFail($categoryId);
         }
 
+        if (!$overwritePublished && !empty($category->draft_seo_title)) return ManualCategory::findOrFail($categoryId);
+        $this->checkCostLimits();
         $products = CategoryScope::products(true, CategoryScope::ids(true, $categoryId));
         $productCount = $products->count();
         $sampleProducts = (clone $products)->orderBy('p.price_kzt')->limit(8)->pluck('p.name')->all();
@@ -397,6 +407,9 @@ class SeoGenerationService
         $missingInfo = (array) ($result['missing_information'] ?? []);
         $hasBlocking = $this->classifyBlockingWarning($warnings);
 
+        foreach (['seo_title','meta_description','h1','editorial_description'] as $key) {
+            if (blank($result[$key] ?? null)) $hasBlocking=true;
+        }
         // Detect broken/concatenated text before saving (D15/NB-SEO-09).
         foreach (['seo_title', 'meta_description', 'h1', 'editorial_description'] as $field) {
             if (!empty($result[$field]) && self::hasBrokenText((string) $result[$field])) {
@@ -615,7 +628,7 @@ class SeoGenerationService
      * - Updates product_seo_overrides.status to 'published'
      * - Optionally copies editorial_description to products table (atomic)
      */
-    public function publishSku(string $sku, ?string $approvedBy = null): ProductSeoOverride
+    public function publishSku(string $sku, ?string $approvedBy = null, bool $copyDescription = true): ProductSeoOverride
     {
         $override = ProductSeoOverride::findOrFail($sku);
 
@@ -623,7 +636,7 @@ class SeoGenerationService
             throw new \RuntimeException('SEO данные пусты — нельзя публиковать пустой черновик.');
         }
 
-        DB::transaction(function () use ($override, $sku, $approvedBy) {
+        DB::transaction(function () use ($override, $sku, $approvedBy, $copyDescription) {
             $previousStatus = $override->status;
 
             $override->update([
@@ -660,7 +673,7 @@ class SeoGenerationService
             );
 
             // Copy AI editorial description to products table when publishing
-            if (!empty($override->draft_editorial_description)) {
+            if ($copyDescription && !empty($override->draft_editorial_description)) {
                 DB::table('products')
                     ->where('sku', $sku)
                     ->update(['editorial_description' => $override->draft_editorial_description]);

@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Services\Seo\SeoGenerationService;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Context;
 
 trait ReservesSeoEntity
 {
@@ -49,9 +50,16 @@ trait ReservesSeoEntity
             return;
         }
         $this->seoOwner = $lock->owner();
+        $execution = Cache::lock('running:'.$this->uniqueId(), 600);
+        if (! $execution->get()) {
+            return;
+        }
         try {
+            Context::addHidden('seo_batch_id', $this->batchId);
             $this->generate($seoGen);
         } finally {
+            Context::forgetHidden('seo_batch_id');
+            $execution->release();
             if (! $this->deferred && ! $this->job?->isReleased()) {
                 $lock->release();
             }

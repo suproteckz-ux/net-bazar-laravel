@@ -77,7 +77,9 @@ class OpenAiSeoProvider implements SeoAiProvider
     public function generateProductSeo(array $productData, ?\Closure $cancelCheck = null): array
     {
         $prompt    = $this->buildProductPrompt($productData);
+        if (filled($productData['article'] ?? null)) $prompt .= "\nАртикул производителя: ".$productData['article'];
         $systemMsg = $this->customProductPrompt ?? $this->defaultProductSystemPrompt();
+        $systemMsg .= "\nИспользуй только подтверждённые входные данные. Не обещай наличие, доставку, гарантию, широкий ассортимент, модели или характеристики без прямого подтверждения. Примеры товаров не определяют весь ассортимент.";
         return $this->callApi($prompt, $systemMsg, 'product', $productData['sku'] ?? null, $productData, $cancelCheck);
     }
 
@@ -85,6 +87,7 @@ class OpenAiSeoProvider implements SeoAiProvider
     {
         $prompt    = $this->buildCategoryPrompt($categoryData);
         $systemMsg = $this->customCategoryPrompt ?? $this->defaultCategorySystemPrompt();
+        $systemMsg .= "\nИспользуй только подтверждённые входные данные. Не обещай наличие, доставку, гарантию, широкий ассортимент, модели или характеристики без прямого подтверждения. Примеры товаров не определяют весь ассортимент.";
         return $this->callApi($prompt, $systemMsg, 'category', 'category-' . ($categoryData['id'] ?? 'unknown'), $categoryData, $cancelCheck);
     }
 
@@ -248,7 +251,15 @@ class OpenAiSeoProvider implements SeoAiProvider
                     );
                 }
             }
+            $batchId=\Illuminate\Support\Facades\Context::getHidden('seo_batch_id');
+            $cap=(float) SeoAiSetting::current()->job_limit_usd;
+            if($batchId && $cap>0) {
+                $spent=AiUsageLog::where('seo_batch_id',$batchId)->where(fn ($q) => $q->whereIn('status',['success','error'])
+                    ->orWhere(fn ($r)=>$r->where('status','reserved')->where('created_at','>=',now()->subMinutes(10))))->sum('cost_usd');
+                if ($spent+$estimatedCost>$cap) throw new \RuntimeException('Достигнут лимит пакетного задания SEO');
+            }
             $log = AiUsageLog::create([
+                'seo_batch_id' => $batchId,
                 'entity_type'    => $entityType,
                 'entity_id'      => $entityId,
                 'provider'       => 'openai',

@@ -18,6 +18,7 @@ class AiUsageLog extends Model
         'output_tokens',
         'cost_usd',
         'duration_ms',
+        'seo_batch_id',
         'status',
         'error_message',
         'prompt_version',
