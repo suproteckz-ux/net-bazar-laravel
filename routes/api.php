@@ -19,6 +19,12 @@ Route::middleware(['kaspi.auth', 'throttle:300,1'])
         Route::post('/media/images',     [CatalogSyncController::class, 'uploadImage']);
     });
 
+Route::prefix('suppliers/io')->middleware([\App\Http\Middleware\IoPhotosAuth::class, 'throttle:120,1'])
+    ->group(function () {
+        Route::post('clean-photos', [\App\Http\Controllers\Api\IoCleanPhotosController::class, 'store']);
+        Route::get('clean-photos/status', [\App\Http\Controllers\Api\IoCleanPhotosController::class, 'status']);
+    });
+
 Route::prefix('suppliers/io')->middleware([\App\Http\Middleware\SupplierAuth::class, 'throttle:300,1'])
     ->controller(\App\Http\Controllers\Api\SupplierController::class)
     ->group(function () {
