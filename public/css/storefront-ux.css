@@ -265,17 +265,15 @@ body:has(dialog:modal) { overflow:hidden }
 @media(max-width:767px){.nb-quick a:nth-child(n+6){ display:none }}
 @media(min-width:1000px) and (max-width:1280px){.nb-tile-wrap .nb-tile { grid-template-columns:34% 1fr }}
 
-/* NB-UX-03.1 — Mobile overflow fixes ───────────────────────────────────── */
-/* Reduce gutter on mobile so nb-intro / product-blocks / brands don't overflow */
+/* NB-UX-03.2 — Mobile overflow root-cause fix ───────────────────────────── */
+/* --nb-gutter is already 16px at ≤767px in netbazar.css; repeat here for    */
+/* storefront-ux.css rules that reference var(--nb-gutter) directly.         */
 @media(max-width:767px) {
   :root { --nb-gutter: 16px }
-  /* Explicit inline padding for elements that use var(--nb-gutter) */
   .nb-intro { padding-inline: 16px }
   .nb-home-block { padding-inline: 16px }
   .nb-brands { padding-inline: 16px }
   .nb-quick { padding-left: 16px; padding-right: 16px }
-  /* Safety net — prevents any stray element from creating a horizontal scrollbar */
-  body { overflow-x: hidden }
 }
 
 .nb-badge[hidden] { display:none }

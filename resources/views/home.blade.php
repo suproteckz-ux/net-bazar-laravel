@@ -102,6 +102,8 @@
                 $image === '/images/categories/chairs.png' => 'chairs',
                 $image === '/images/categories/tech.png' => 'tech',
                 $image === '/images/categories/coolers.png' && str_contains(mb_strtolower($tile->label), 'кулер') => 'home',
+                // coolers.png with "дом" in label → bathroom scale (not range hood)
+                $image === '/images/categories/coolers.png' && str_contains(mb_strtolower($tile->label), 'дом') => 'beauty',
                 $image === '/images/categories/coolers.png' => 'tech',
                 $image === '/images/categories/auto.png' => 'auto',
                 default => null,
