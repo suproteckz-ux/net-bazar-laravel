@@ -26,9 +26,10 @@ class IoPhotosPublish extends Command
             return 1;
         }
 
-        // Merge batch + sample records (batch may have skipped photos already processed in sample mode)
+        // Merge batch + sample records; fall back to deploy-manifest.json (for production use)
         $byKey = [];
-        foreach (['batch.json', 'sample.json'] as $fname) {
+        $sources = ['batch.json', 'sample.json', 'deploy-manifest.json'];
+        foreach ($sources as $fname) {
             $f = $reviewDir.'/'.$fname;
             if (! file_exists($f)) {
                 continue;
