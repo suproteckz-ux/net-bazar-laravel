@@ -167,6 +167,8 @@
 
 
                 @if(count($photos) > 0)
+                    <button type="button" class="nb-zoom" aria-label="Увеличить фото">⤢</button>
+                    <dialog class="nb-lightbox"><button type="button" aria-label="Закрыть">×</button><img src="{{ $photos[0] }}" alt="{{ $product->name }}"></dialog>
                     <img id="nb-main-photo" src="{{ $photos[0] }}" alt="{{ $product->name }}">
                 @else
                     <span style="font-size:13px;font-weight:700;letter-spacing:.14em;color:var(--nb-ghost);">НЕТ ФОТО</span>
@@ -234,9 +236,19 @@
             @endif
 
             <div class="nb-pdp__actions">
+                <form method="POST" action="{{ route('cart.items.store') }}" id="nb-add-product" class="nb-cart-form"
+                      data-product-name="{{ $product->name }}"
+                      data-sku="{{ $product->sku }}">
+                    @csrf
+                    <input type="hidden" name="sku" value="{{ $product->sku }}">
+                    <input type="hidden" name="qty" value="1">
+                    <button class="nb-btn nb-btn--primary" type="submit" @disabled(!$isOrderable)>
+                        В корзину
+                    </button>
+                </form>
                 @if($product->kaspi_confirmed_url && $isOrderable)
                     <a href="{{ $product->kaspi_confirmed_url }}?m={{ config('netbazar.kaspi_partner_id') }}"
-                       class="nb-btn nb-btn--primary"
+                       class="nb-btn nb-btn--secondary"
                        target="_blank" rel="noopener noreferrer"
                        data-ym-goal="kaspi_redirect">
                         Купить на Kaspi
@@ -245,16 +257,7 @@
                         </svg>
                     </a>
                 @endif
-                <form method="POST" action="{{ route('cart.items.store') }}" id="nb-add-product" class="nb-cart-form"
-                      data-product-name="{{ $product->name }}"
-                      data-sku="{{ $product->sku }}">
-                    @csrf
-                    <input type="hidden" name="sku" value="{{ $product->sku }}">
-                    <input type="hidden" name="qty" value="1">
-                    <button class="nb-btn nb-btn--secondary" type="submit" @disabled(!$isOrderable)>
-                        В корзину
-                    </button>
-                </form>
+
                 <a href="{{ $pdpWaUrl }}"
                    class="nb-btn nb-btn--whatsapp"
                    target="_blank" rel="noopener noreferrer"
@@ -265,14 +268,26 @@
                 </a>
             </div>
 
+            @php
+                $displayName = static function (array $attr): string {
+                    $name = $attr['name'];
+                    if (preg_match('/,\s*([\p{L}%²³]+)$/u', $name, $unit)
+                        && preg_match('/\d\s*'.preg_quote($unit[1], '/').'$/iu', trim((string) $attr['value']))) {
+                        return substr($name, 0, -strlen($unit[0]));
+                    }
+                    return $name;
+                };
+            @endphp
+
             {{-- Key attributes (first 6) --}}
+            <p class="nb-shipping">Доставка по Казахстану · Самовывоз в Алматы · Официальная гарантия</p>
             <a class="nb-terms" href="{{ route('info.delivery') }}">Доставка и оплата →</a>
 
             @if(count($attributes) > 0)
                 <dl class="nb-attrs">
                     @foreach(array_slice($attributes, 0, 6) as $attr)
                         <div class="nb-attrs__row">
-                            <dt>{{ $attr['name'] }}</dt>
+                            <dt>{{ $displayName($attr) }}</dt>
                             <dd>{{ match ($attr['value']) { 'true' => 'Да', 'false' => 'Нет', default => $attr['value'] } }}</dd>
                         </div>
                     @endforeach
@@ -308,7 +323,7 @@
                     <dl class="nb-specs">
                         @foreach($attributes as $attr)
                             <div class="nb-specs__row">
-                                <dt>{{ $attr['name'] }}</dt>
+                                <dt>{{ $displayName($attr) }}</dt>
                                 <dd>{{ match ($attr['value']) { 'true' => 'Да', 'false' => 'Нет', default => $attr['value'] } }}</dd>
                             </div>
                         @endforeach
@@ -329,14 +344,7 @@
     <span class="nb-price" style="font-size: 20px; font-weight: 800;">
         {{ number_format((float)$product->price_kzt, 0, '.', ' ') }} <span class="nb-cur">₸</span>
     </span>
-    @if($product->kaspi_confirmed_url && $isOrderable)
-        <a href="{{ $product->kaspi_confirmed_url }}?m={{ config('netbazar.kaspi_partner_id') }}"
-           class="nb-btn nb-btn--primary"
-           target="_blank" rel="noopener noreferrer"
-           data-ym-goal="kaspi_redirect">
-            Купить на Kaspi
-        </a>
-    @elseif($isOrderable)
+    @if($isOrderable)
         <button form="nb-add-product" type="submit" class="nb-btn nb-btn--primary">В корзину</button>
     @endif
 </div>

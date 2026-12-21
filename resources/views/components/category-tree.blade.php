@@ -1,4 +1,4 @@
-@props(['nodes', 'activePath' => [], 'depth' => 1])
+@props(['nodes', 'activePath' => [], 'depth' => 1, 'prefix' => ''])
 {{--
     Recursive category tree component — design spec class names.
     $nodes      : array of tree nodes (objects with ->id, ->name, ->url_slug, ->children)
@@ -37,7 +37,7 @@
                     <a class="nb-tree__link" href="{{ $href }}">{{ $node->name }}</a>
                     <button class="nb-tree__toggler"
                             aria-expanded="{{ $isOpen ? 'true' : 'false' }}"
-                            aria-controls="nbt-{{ $safeKey }}"
+                            aria-controls="{{ $prefix }}nbt-{{ $safeKey }}"
                             aria-label="{{ $node->name }}">
                         <svg class="nb-tree__chev" viewBox="0 0 6 10" fill="none" aria-hidden="true">
                             <path d="M1 1.5l4 3.5-4 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -45,11 +45,11 @@
                     </button>
                 </div>
                 @if($depth < 4)
-                    <div class="nb-tree__branch" id="nbt-{{ $safeKey }}" @unless($isOpen) hidden @endunless>
+                    <div class="nb-tree__branch" id="{{ $prefix }}nbt-{{ $safeKey }}" @unless($isOpen) hidden @endunless>
                         <x-category-tree
                             :nodes="$node->children"
                             :active-path="$activePath"
-                            :depth="$depth + 1"
+                            :depth="$depth + 1" :prefix="$prefix"
                         />
                     </div>
                 @endif

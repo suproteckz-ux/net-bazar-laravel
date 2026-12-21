@@ -6,6 +6,8 @@
     <span class="nb-status {{ $product->quantity > 0 ? 'is-ready' : '' }}">{{ $product->quantity > 0 ? 'В наличии · Поставка 1–2 дня' : 'Нет в наличии' }}</span>
 @elseif($product->available ?? false)
     <span class="nb-status is-ready">В наличии</span>
+@elseif($product->stock_state === 'preorder')
+    <span class="nb-status">Предзаказ</span>
 @else
-    <span class="nb-status">Уточнить наличие</span>
+    <span class="nb-status">Нет в наличии</span>
 @endif

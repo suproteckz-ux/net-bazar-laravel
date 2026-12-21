@@ -156,14 +156,14 @@
 
   function updateCartBadges(count) {
     var badges = document.querySelectorAll('.nb-badge');
-    badges.forEach(function (b) { b.textContent = count; });
+    badges.forEach(function (b) { b.textContent = count; b.hidden = !count; });
   }
 
   document.querySelectorAll('.nb-cart-form').forEach(function (form) {
     form.addEventListener('submit', function (e) {
       e.preventDefault();
 
-      var btn         = form.querySelector('[type="submit"]');
+      var btn         = e.submitter || form.querySelector('[type="submit"]');
       var origText    = btn ? btn.textContent.trim() : '';
       var productName = form.dataset.productName || form.querySelector('[name="sku"]').value;
       var sku         = (form.querySelector('[name="sku"]') || {}).value || '';

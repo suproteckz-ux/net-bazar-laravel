@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
+use App\Services\CatalogFilters;
 use Illuminate\Support\Facades\DB;
 use App\Services\CategoryTreeService;
 
@@ -40,8 +41,8 @@ class CatalogController extends Controller
 
             if ($rawCat->url_slug !== null) {
                 $dest = route('catalog.show', ['slug' => $rawCat->url_slug]);
-                if ($q !== '') {
-                    $dest .= '?q=' . rawurlencode($q);
+                if ($params = $request->only([...CatalogFilters::KEYS, 'q'])) {
+                    $dest .= '?'.http_build_query($params, '', '&', PHP_QUERY_RFC3986);
                 }
                 return redirect($dest, 301);
             }
@@ -88,13 +89,14 @@ class CatalogController extends Controller
             });
         }
 
+        $controls = CatalogFilters::apply($query);
         $query->orderByRaw(self::sortSql())->orderBy('p.name')->orderBy('p.sku');
         $products  = $query->paginate(24)->withQueryString();
         $pageTitle = $selectedCategory
             ? $selectedCategory->name
             : ($q !== '' ? 'Поиск: ' . $q : 'Каталог');
 
-        return view('catalog.index', compact(
+        return view('catalog.index', $controls + compact(
             'products', 'pageTitle', 'q',
             'categoryTree', 'flatCategories', 'selectedCategory', 'activeBranchIds', 'categoryId'
         ));
@@ -162,7 +164,7 @@ class CatalogController extends Controller
 
         $patterns = self::SLUG_PATTERNS[$slug];
 
-        $products = DB::table('products as p')
+        $query = DB::table('products as p')
             ->leftJoin('source_categories as sc', 'sc.id', '=', 'p.source_category_id')
             ->leftJoin('supplier_products as sp', 'sp.sku', '=', 'p.sku')
             ->leftJoin('kaspi_content as kc', 'kc.sku', '=', 'p.sku')
@@ -178,13 +180,14 @@ class CatalogController extends Controller
                 'p.source_photos_json', 'p.editorial_photos_json',
                 'kc.photos_json as kaspi_photos_json',
                 'kc.manual_photos_json'
-            )
-            ->orderByRaw(self::sortSql())
+            );
+        $controls = CatalogFilters::apply($query);
+        $products = $query->orderByRaw(self::sortSql())
             ->orderBy('p.name')
             ->orderBy('p.sku')
-            ->paginate(24);
+            ->paginate(24)->withQueryString();
 
-        return view('catalog.show', compact(
+        return view('catalog.show', $controls + compact(
             'products', 'categoryName',
             'categoryTree', 'flatCategories', 'selectedCategory', 'activeBranchIds', 'categoryId'
         ));
@@ -250,6 +253,7 @@ class CatalogController extends Controller
                 ->whereIn('a.category_id', $descendantIds);
         });
 
+        $controls = CatalogFilters::apply($query);
         $query->orderByRaw(self::sortSql())->orderBy('p.name')->orderBy('p.sku');
         $products = $query->paginate(24)->withQueryString();
 
@@ -259,7 +263,7 @@ class CatalogController extends Controller
         $metaDescription = $kaspiCat->meta_description ?: ($displayName . ' в Алматы — широкий выбор, доставка по Казахстану. Лучшие цены в NetBazar.');
         $seoText     = $kaspiCat->seo_text;
 
-        return view('catalog.category', compact(
+        return view('catalog.category', $controls + compact(
             'products', 'pageTitle', 'seoTitle', 'metaDescription', 'seoText', 'q',
             'kaspiCat', 'ancestors', 'categoryTree', 'flatCategories', 'selectedCategory',
             'activeBranchIds', 'categoryId'

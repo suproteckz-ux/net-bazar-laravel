@@ -73,10 +73,12 @@
 </section>
 
 @if($tiles->isNotEmpty() || !empty($supplierRoot))
+@php $fast = collect(); @endphp
 <nav class="nb-tiles" aria-label="Категории товаров">
     @if(!empty($supplierRoot))
+        <div class="nb-tile-wrap">
         <a class="nb-tile" href="{{ route('manual-category.show', $supplierRoot->slug) }}">
-            <img class="nb-tile__art" src="/images/categories/fluids.svg" alt="">
+            <img class="nb-tile__art" src="{{ $supplierRoot->image_path ? Storage::disk('public')->url($supplierRoot->image_path) : '/images/categories/fluids.jpg' }}" alt="">
             <div class="nb-tile__foot">
                 <span class="nb-tile__label">{{ $supplierRoot->name }}</span>
                 <span class="nb-tile__go" aria-hidden="true">
@@ -86,16 +88,35 @@
                 </span>
             </div>
         </a>
+        @php $fast = collect($shortcuts['manual:'.$supplierRoot->id] ?? [])->reject(fn($node) => mb_strtolower($node->name) === mb_strtolower($supplierRoot->name)); @endphp
+        </div>
     @endif
     @foreach($tiles as $tile)
         @php $tileUrl = $tile->resolveUrl(); @endphp
         @if($tileUrl)
+        @php
+            $image = $tile->imageUrl();
+            $photo = match ($image) {
+                '/images/categories/chem.png' => 'beauty',
+                '/images/categories/chairs.png' => str_contains(mb_strtolower($tile->label), 'подголов') ? 'head' : 'chairs',
+                '/images/categories/tech.png' => 'tech',
+                '/images/categories/coolers.png' => 'home',
+                '/images/categories/auto.png' => 'auto',
+                default => null,
+            };
+            $key = match ($tile->link_type) {
+                'manual_category' => 'manual:'.$tile->manual_category_id,
+                'kaspi_category' => 'kaspi:'.$tile->kaspi_category_id,
+                default => '',
+            };
+        @endphp
+        <div class="nb-tile-wrap">
         <a href="{{ $tileUrl }}"
            class="nb-tile" aria-label="{{ e($tile->label) }}"
            data-ga4-placement="home_tile">
             @if($tile->imageUrl())
                 <img class="nb-tile__art"
-                     src="{{ $tile->imageUrl() === '/images/categories/chem.png' && mb_strtolower(trim($tile->label)) === 'красота и здоровье' ? '/images/categories/care.svg' : $tile->imageUrl() }}"
+                     src="{{ $photo ? '/images/categories/'.$photo.'.jpg' : $image }}"
                      alt="{{ e($tile->image_alt ?: $tile->label) }}"
                      loading="{{ $loop->index < 3 ? 'eager' : 'lazy' }}">
             @endif
@@ -108,9 +129,12 @@
                 </span>
             </div>
         </a>
+        @php $fast = $fast->concat(array_slice($shortcuts[$key] ?? [], 0, 2)); @endphp
+        </div>
         @endif
     @endforeach
 </nav>
+@include('catalog.quick', ['links' => $fast->unique('node_key')->take(8)->all()])
 @endif
 
 {{-- ════════════════════════ BENEFITS STRIP ══════════════════════════════════ --}}

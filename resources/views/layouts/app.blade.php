@@ -78,9 +78,7 @@
                 <path d="M2 2h2l2.5 11h10l2.5-8H6" stroke-linecap="round" stroke-linejoin="round"/>
                 <circle cx="9" cy="18" r="1.5"/><circle cx="16" cy="18" r="1.5"/>
             </svg>
-            @if(($cartCount ?? 0) > 0)
-                <span class="nb-badge" aria-label="{{ $cartCount }} товаров в корзине">{{ $cartCount }}</span>
-            @endif
+            <span class="nb-badge" aria-live="polite" @if(empty($cartCount)) hidden @endif>{{ $cartCount ?? 0 }}</span>
         </a>
     </div>
 </header>
@@ -97,7 +95,7 @@
 
     {{-- Global search --}}
     <form class="nb-search" action="{{ route('catalog.index') }}" method="GET" role="search">
-        <input type="search" name="q" placeholder="Товар, бренд или артикул" aria-label="Поиск"
+        <input type="search" name="q" placeholder="Товар, бренд или артикул" aria-label="Поиск" id="nb-find"
                value="{{ request('q', '') }}">
         <button type="submit" aria-label="Найти">
             <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
@@ -129,9 +127,7 @@
             <path d="M2 2h2l2.5 11h10l2.5-8H6" stroke-linecap="round" stroke-linejoin="round"/>
             <circle cx="9" cy="18" r="1.5"/><circle cx="16" cy="18" r="1.5"/>
         </svg>
-        @if(($cartCount ?? 0) > 0)
-            <span class="nb-badge" style="font-size:10px;">{{ $cartCount }}</span>
-        @endif
+        <span class="nb-badge" aria-live="polite" @if(empty($cartCount)) hidden @endif>{{ $cartCount ?? 0 }}</span>
     </a>
 </header>
 
@@ -149,6 +145,7 @@
             </button>
         </div>
 
+        @include('catalog.tree-search')
         <a href="{{ route('catalog.index') }}"
            class="nb-tree__all{{ request('category') === '' && !request('q') ? ' is-active' : '' }}"
            style="display:flex;justify-content:space-between;margin-bottom:8px;"
@@ -157,7 +154,7 @@
         </a>
 
         @if(isset($categoryTree) && $categoryTree)
-            <x-category-tree :nodes="$categoryTree" :active-path="$activeBranchIds ?? []" :depth="1" />
+            <x-category-tree prefix="drawer-" :nodes="$categoryTree" :active-path="$activeBranchIds ?? []" :depth="1" />
         @else
             @php
                 try {
@@ -167,7 +164,7 @@
                 }
             @endphp
             @if(!empty($drawerNodes))
-                <x-category-tree :nodes="$drawerNodes" :active-path="[]" :depth="1" />
+                <x-category-tree prefix="drawer-" :nodes="$drawerNodes" :active-path="[]" :depth="1" />
             @endif
         @endif
 
@@ -297,6 +294,21 @@
     </div>
 </dialog>
 
+<nav class="nb-bottom" aria-label="Быстрые действия">
+    @foreach([
+        ['Главная',route('home'),'M3 10L12 3L21 10V21H15V14H9V21H3Z'],
+        ['Каталог',route('catalog.index'),'M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z'],
+        ['Поиск','#nb-find','M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21'],
+        ['Корзина',route('cart.index'),'M2 4H5L8 16H19L22 7H6M9 20H10M17 20H18'],
+        ['Связь',$contact['whatsapp_url'],'M4 4H20V17H10L4 21ZM8 9H16M8 12H13']
+    ] as [$label,$href,$icon])
+        <a href="{{ $href }}" @if($href === request()->url()) aria-current="page" @endif>
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="{{ $icon }}"/></svg>
+            {{ $label }}
+        </a>
+    @endforeach
+</nav>
+<script src="/js/catalog-ux.js?v={{ filemtime(public_path('js/catalog-ux.js')) }}" defer></script>
 <script src="/js/storefront.js?v={{ filemtime(public_path('js/storefront.js')) }}" defer></script>
 @stack('analytics')
 @stack('json_ld')

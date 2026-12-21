@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\ManualCategory;
 use App\Services\CategoryTreeService;
+use App\Services\CatalogFilters;
 use Illuminate\Support\Facades\DB;
 
 class ManualCategoryController extends Controller
@@ -53,6 +54,7 @@ class ManualCategoryController extends Controller
             });
         }
 
+        $controls = CatalogFilters::apply($query);
         $query->orderByRaw(CatalogController::sortSql())
               ->orderBy('pmc.sort_order')
               ->orderBy('p.name')
@@ -65,7 +67,7 @@ class ManualCategoryController extends Controller
         $metaDescription = $category->seo_description
             ?: ($category->name . ' в Алматы — широкий выбор, доставка по Казахстану. Лучшие цены в NetBazar.');
 
-        return view('manual-category.show', compact(
+        return view('manual-category.show', $controls + compact(
             'category', 'products', 'pageTitle', 'seoTitle', 'metaDescription', 'q',
             'categoryTree', 'flatCategories', 'selectedCategory', 'activeBranchIds', 'categoryId'
         ));

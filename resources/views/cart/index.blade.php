@@ -43,7 +43,7 @@
                         @endif
                     </a>
                     <div class="nb-cart__info">
-                        @if($row->brand)
+                        @if($row->brand && strcasecmp(trim($row->brand), 'no brand') !== 0)
                             <span class="nb-overline">{{ mb_strtoupper($row->brand) }}</span>
                         @endif
                         <a href="{{ route('product.show', ['sku' => $productParam]) }}" class="nb-cart__name nb-body">{{ $row->name }}</a>

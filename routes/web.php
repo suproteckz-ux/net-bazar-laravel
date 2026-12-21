@@ -37,11 +37,11 @@ Route::get('/robots.txt',                    [SitemapController::class, 'robots'
 Route::get('/', [HomeController::class, 'index'])->name('home');
 
 // Catalog
-Route::get('/catalog', [CatalogController::class, 'index'])->name('catalog.index');
-Route::get('/catalog/{slug}', [CatalogController::class, 'show'])->name('catalog.show');
+Route::get('/catalog', [CatalogController::class, 'index'])->middleware(\App\Http\Middleware\CatalogVariants::class)->name('catalog.index');
+Route::get('/catalog/{slug}', [CatalogController::class, 'show'])->middleware(\App\Http\Middleware\CatalogVariants::class)->name('catalog.show');
 
 // Manual categories (editorial, separate from Kaspi)
-Route::get('/category/{slug}', [ManualCategoryController::class, 'show'])->name('manual-category.show');
+Route::get('/category/{slug}', [ManualCategoryController::class, 'show'])->middleware(\App\Http\Middleware\CatalogVariants::class)->name('manual-category.show');
 
 // Product — {sku} allows spaces, Cyrillic, hyphens (anything except /)
 Route::get('/product/{sku}', [ProductController::class, 'show'])
