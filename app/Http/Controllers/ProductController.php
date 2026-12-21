@@ -100,7 +100,7 @@ class ProductController extends Controller
             abort(404, "Товар с артикулом «{$sku}» не найден.");
         }
 
-        $supplier = DB::table('supplier_products')->where('sku',$sku)->where('supplier_code','io')->first();
+        $supplier = DB::table('supplier_products')->where('sku',$sku)->whereIn('supplier_code',['io','vivid'])->first();
         if ($supplier) {
             $product->article = $supplier->article;
             $product->attributes_json = $supplier->attributes;
@@ -117,10 +117,10 @@ class ProductController extends Controller
         $kaspiCrumbs = $this->resolveKaspiCrumbs($sku);
 
         if ($supplier) {
-            $stockLabel = $product->stock_quantity > 0 ? 'В наличии · Поставка 1–2 дня' : 'Нет в наличии';
+            $stockLabel = $product->stock_quantity > 0 ? ($supplier->supplier_code === 'io' ? 'В наличии · Поставка 1–2 дня' : 'В наличии') : 'Нет в наличии';
             $kaspiCrumbs = DB::table('product_manual_categories as x')->join('manual_categories as m','m.id','=','x.manual_category_id')
                 ->join('supplier_categories as sc','sc.manual_category_id','=','m.id')->where('x.sku',$sku)->where('m.is_active',true)
-                ->orderBy('m.parent_id')->orderBy('m.id')->limit(2)->get(['m.name','m.slug as url_slug'])->all();
+                ->orderBy('m.parent_id')->orderBy('m.id')->limit($supplier->supplier_code === 'io' ? 2 : 3)->get(['m.name','m.slug as url_slug'])->all();
         }
         return view('product.show', compact('product', 'photos', 'attributes', 'stockLabel', 'kaspiCrumbs', 'isOrderable'));
     }

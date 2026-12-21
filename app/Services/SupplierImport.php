@@ -9,19 +9,19 @@ class SupplierImport
 {
     private array $nodes = [];
 
-    private bool $dry;
+    private bool $dry = false;
 
     private int $revision;
 
     private bool $full;
 
-    private function fields(mixed $row, string $keys): void
+    protected function fields(mixed $row, string $keys): void
     {
         $required = explode(' ', $keys);
         abort_unless(is_array($row) && count($row) === count($required) && ! array_diff($required, array_keys($row)), 422);
     }
 
-    private function label(mixed $value, int $max = 255): void
+    protected function label(mixed $value, int $max = 255): void
     {
         abort_unless(is_string($value) && trim($value) !== '' && mb_strlen($value) <= $max, 422);
     }
@@ -99,9 +99,9 @@ class SupplierImport
         return [$local, ! $old];
     }
 
-    private function media(mixed $files): array
+    protected function media(mixed $files, bool $allowEmpty = false): array
     {
-        abort_unless(is_array($files) && array_is_list($files) && ($this->full || count($files) > 0) && count($files) <= 25, 422);
+        abort_unless(is_array($files) && array_is_list($files) && ($allowEmpty || $this->full || count($files) > 0) && count($files) <= 25, 422);
         $images = [];
         foreach ($files as $f) {
             $this->fields($f, 'filename bytes sha256 encoded');

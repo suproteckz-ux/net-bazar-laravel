@@ -1,6 +1,11 @@
 <?php
 
 return [
+    'vivid' => [
+        'mode' => env('VIVID_SYNC_MODE', 'off'),
+        'hash' => env('VIVID_SHA256', ''),
+        'images' => env('VIVID_IMAGES', false),
+    ],
     'io' => [
         'offers_hash' => env('IO_OFFERS_SHA256', ''),
         'mode' => env('IO_SYNC_MODE', 'off'),
