@@ -259,7 +259,8 @@ class SearchAnalytics extends Page
             ['Выбранный период', $period],
             ['Строк в периоде', number_format($totalRows, 0, '.', ' ')],
             ['Данные в БД',    $dataRange],
-            ['Последний синк', $syncText],
+            ['Последняя синхронизация', $syncText],
+            ['Давность данных', $dailyMax ? ((int) Carbon::parse($dailyMax)->diffInDays(today(),true)).' дн.' : 'Нет данных'],
         ];
 
         $html = '<div style="display:flex;flex-wrap:wrap;gap:1rem;font-size:1rem;color:inherit;padding:0.25rem 0">';

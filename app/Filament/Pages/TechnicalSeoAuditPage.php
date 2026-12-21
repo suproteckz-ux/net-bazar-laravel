@@ -30,6 +30,9 @@ class TechnicalSeoAuditPage extends Page
     protected function getHeaderActions(): array
     {
         return [
+            Action::make('full_audit')->label('Полный аудит')->requiresConfirmation()
+                ->disabled(fn () => config('queue.default') === 'sync')
+                ->action(fn () => app(\App\Services\Seo\PageAudit::class)->start(true)),
             Action::make('run_audit')
                 ->label('Запустить аудит')
                 ->icon('heroicon-o-play')
@@ -49,6 +52,10 @@ class TechnicalSeoAuditPage extends Page
         $latest = TechnicalSeoAudit::latest();
 
         return $schema->components([
+            Section::make('Проверка публичных URL')->schema([
+                \Filament\Forms\Components\Placeholder::make('crawl_progress')->hiddenLabel()
+                    ->content(fn () => view('filament.seo-crawls')),
+            ]),
             Section::make('Последний технический аудит')
                 ->schema([
                     \Filament\Forms\Components\Placeholder::make('audit_summary')

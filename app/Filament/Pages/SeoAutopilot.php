@@ -107,6 +107,10 @@ class SeoAutopilot extends Page
 
     // ─── Mount ───────────────────────────────────────────────────────
 
+    public bool $audit_extended=false;
+    public int $audit_batch=5;
+    public int $audit_rpm=20;
+
     public function mount(): void
     {
         try {
@@ -153,6 +157,9 @@ class SeoAutopilot extends Page
             $this->batch_size               = (int) ($s->batch_size ?? 50);
 
             // Sitemap
+            $this->audit_extended=(bool)$s->audit_extended;
+            $this->audit_batch=$s->audit_batch ?? 5;
+            $this->audit_rpm=$s->audit_rpm ?? 20;
             $this->sitemap_update_time      = $s->sitemap_update_time ?? '01:00';
             $this->sitemap_submit_day       = $s->sitemap_submit_day ?? 'monday';
             $this->sitemap_submit_time      = $s->sitemap_submit_time ?? '01:30';
@@ -213,6 +220,9 @@ class SeoAutopilot extends Page
             'new_products_enabled'      => $this->new_products_enabled,
             'batch_size'                => max(1, min(200, $this->batch_size)),
             // Sitemap
+            'audit_extended'=>$this->audit_extended,
+            'audit_batch'=>max(1,min(8,$this->audit_batch)),
+            'audit_rpm'=>max(1,min(60,$this->audit_rpm)),
             'sitemap_update_time'       => $this->sitemap_update_time,
             'sitemap_submit_day'        => $this->sitemap_submit_day,
             'sitemap_submit_time'       => $this->sitemap_submit_time,
@@ -437,12 +447,35 @@ class SeoAutopilot extends Page
 
     // ─── Content schema ──────────────────────────────────────────────
 
+    protected function getHeaderActions(): array
+    {
+        return [\Filament\Actions\Action::make('enableSeo')
+            ->label('Включить полный SEO-автопилот')->requiresConfirmation()
+            ->modalDescription('Включит генерацию, публикацию и отправку Sitemap в пределах сохранённых лимитов. Сначала сохраните изменения настроек.')
+            ->action(function () {
+                $issues=app(\App\Services\Seo\SeoStatus::class)->blockers();
+                if ($issues) {
+                    Notification::make()->title('Автопилот не включён')->body(implode(' · ',$issues))->danger()->persistent()->send();
+                    return;
+                }
+                AutopilotSetting::current()->update(array_fill_keys(['is_enabled','primary_seo_enabled','new_products_enabled',
+                    'manual_cat_seo_enabled','kaspi_cat_seo_enabled','optimize_categories','optimize_products',
+                    'sitemap_auto_submit','weekly_report_enabled','audit_extended'],true));
+                $this->mount();
+                Notification::make()->title('Автопилот включён')->success()->send();
+            })];
+    }
+
     public function content(Schema $schema): Schema
     {
         return $schema->components([
 
             // KPI row
             Placeholder::make('kpi_row')->hiddenLabel()->content(fn () => $this->renderKpiRow()),
+
+            Section::make('Состояние механизмов')->collapsible()->schema([
+                Placeholder::make('mechanisms')->hiddenLabel()->content(fn () => view('filament.seo-status')),
+            ]),
 
             // Start/Stop status bar
             Placeholder::make('status_bar')->hiddenLabel()->content(fn () => $this->renderStatusBar()),
@@ -477,7 +510,7 @@ class SeoAutopilot extends Page
                         // ─ General ───────────────────────────────────
                         Section::make('Основные (GSC-автопилот)')->schema([
                             Toggle::make('is_enabled')->label('Включён'),
-                            TextInput::make('run_time')->label('Время запуска (HH:MM)'),
+                            TextInput::make('run_time')->label('Время запуска (UTC, HH:MM)'),
                             Select::make('analysis_period_days')->label('Период анализа (дней)')
                                 ->options([7=>'7',14=>'14',28=>'28',60=>'60',90=>'90'])->native(false),
                             TextInput::make('max_pages_per_day')
@@ -546,7 +579,7 @@ class SeoAutopilot extends Page
                                     'wednesday'=>'Среда','thursday'=>'Четверг',
                                     'friday'=>'Пятница','saturday'=>'Суббота','sunday'=>'Воскресенье',
                                 ])->native(false),
-                            TextInput::make('weekly_report_time')->label('Время (HH:MM)'),
+                            TextInput::make('weekly_report_time')->label('Время (UTC, HH:MM)'),
                         ]),
                     ]),
 
@@ -593,7 +626,7 @@ class SeoAutopilot extends Page
                         ]),
                         Grid::make(4)->schema([
                             TextInput::make('sitemap_update_time')
-                                ->label('Время обновления sitemap (HH:MM)'),
+                                ->label('Время обновления sitemap (UTC, HH:MM)'),
                             Select::make('sitemap_submit_day')->label('День отправки')
                                 ->options([
                                     'monday'=>'Понедельник','tuesday'=>'Вторник',
@@ -601,9 +634,12 @@ class SeoAutopilot extends Page
                                     'friday'=>'Пятница','saturday'=>'Суббота','sunday'=>'Воскресенье',
                                 ])->native(false),
                             TextInput::make('sitemap_submit_time')
-                                ->label('Время отправки (HH:MM)'),
+                                ->label('Время отправки (UTC, HH:MM)'),
+                            Toggle::make('audit_extended')->label('Ежедневная выборочная проверка URL'),
+                            TextInput::make('audit_batch')->numeric()->label('URL в пакете (1–8)'),
+                            TextInput::make('audit_rpm')->numeric()->label('Запросов в минуту (1–60)'),
                             TextInput::make('tech_audit_time')
-                                ->label('Время техаудита (HH:MM)'),
+                                ->label('Время техаудита (UTC, HH:MM)'),
                         ]),
                     ]),
 
@@ -643,7 +679,7 @@ class SeoAutopilot extends Page
         $html .= $btn('submitSitemapToGoogle', 'Отправить в Google', '#dc2626');
         $html .= $btn('dryRun', 'Предварительный анализ', '#6b7280');
         $html .= '</div>'
-            . '<p class="nb-ap-muted" style="font-size:11px;margin-top:4px;">'
+            . '<p class="nb-ap-muted" style="font-size:14px;margin-top:4px;">'
             . 'Все операции ставятся в очередь. Дублирование предотвращается через uniqueId. '
             . 'Не нажимать несколько раз подряд — повторные нажатия будут проигнорированы очередью.</p>';
 
@@ -656,24 +692,24 @@ class SeoAutopilot extends Page
 .nb-ap-card{border-radius:8px;padding:16px 20px;flex:1;min-width:0;}
 .nb-ap-card{background:#f9fafb;border:1px solid #e5e7eb;}
 html.dark .nb-ap-card{background:#1f2937;border:none;}
-.nb-ap-label{font-size:11px;margin-bottom:4px;}
+.nb-ap-label{font-size:14px;margin-bottom:4px;}
 .nb-ap-label{color:#6b7280;}
-html.dark .nb-ap-label{color:#9ca3af;}
-.nb-ap-statusbar{border-radius:8px;padding:12px 16px;margin-bottom:12px;font-size:13px;border:1px solid;}
+html.dark .nb-ap-label{color:#667085;}
+.nb-ap-statusbar{border-radius:8px;padding:12px 16px;margin-bottom:12px;font-size:14px;border:1px solid;}
 .nb-ap-statusbar{background:#f9fafb;border-color:#e5e7eb;color:#111827;}
 html.dark .nb-ap-statusbar{background:#111827;border-color:#374151;color:#d1d5db;}
-.nb-ap-th{padding:8px 12px;text-align:left;font-size:11px;text-transform:uppercase;border-bottom-width:1px;}
+.nb-ap-th{padding:8px 12px;text-align:left;font-size:14px;text-transform:uppercase;border-bottom-width:1px;}
 .nb-ap-th{color:#6b7280;border-bottom-color:#e5e7eb;}
-html.dark .nb-ap-th{color:#9ca3af;border-bottom-color:#374151;}
+html.dark .nb-ap-th{color:#667085;border-bottom-color:#374151;}
 .nb-ap-tr{border-bottom-width:1px;}
 .nb-ap-tr{border-bottom-color:#f3f4f6;}
 html.dark .nb-ap-tr{border-bottom-color:#1f2937;}
-.nb-ap-cell{padding:8px 12px;font-size:12px;}
+.nb-ap-cell{padding:8px 12px;font-size:14px;}
 .nb-ap-cell{color:#111827;}
 html.dark .nb-ap-cell{color:#e5e7eb;}
 .nb-ap-muted{color:#6b7280;}
-html.dark .nb-ap-muted{color:#9ca3af;}
-.nb-ap-input{border-radius:6px;padding:6px 10px;font-size:13px;border-width:1px;border-style:solid;}
+html.dark .nb-ap-muted{color:#667085;}
+.nb-ap-input{border-radius:6px;padding:6px 10px;font-size:14px;border-width:1px;border-style:solid;}
 .nb-ap-input{background:#fff;border-color:#d1d5db;color:#111827;}
 html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
 </style>';
@@ -690,11 +726,12 @@ html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
 
         $monitored   = DB::table('autopilot_monitoring')->count();
         $positive    = DB::table('autopilot_monitoring')->where('status', 'positive')->count();
-        $positivePct = $monitored > 0 ? round($positive / $monitored * 100) : null;
+        $evaluated = DB::table('autopilot_monitoring')->whereIn('status',['positive','neutral','negative'])->count();
+        $positivePct = $evaluated > 0 ? round($positive / $evaluated * 100) : null;
 
         $aiCost7d = DB::table('ai_usage_logs')
             ->where('entity_type', 'like', 'autopilot-%')
-            ->where('status', 'success')
+            ->whereIn('status', ['success','error'])
             ->where('created_at', '>=', $since7d)
             ->sum('cost_usd');
 
@@ -709,11 +746,11 @@ html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
         foreach ($kpis as $k) {
             $cards .= '<div class="nb-ap-card">'
                 . '<div class="nb-ap-label">' . e($k['label']) . '</div>'
-                . '<div style="font-size:28px;font-weight:700;color:' . $k['color'] . ';">' . e($k['value']) . '</div>'
+                . '<div style="font-size:32px;font-weight:700;color:' . $k['color'] . ';">' . e($k['value']) . '</div>'
                 . '</div>';
         }
 
-        return new HtmlString($this->apThemeStyles() . '<div style="display:flex;gap:16px;margin-bottom:8px;">' . $cards . '</div>');
+        return new HtmlString($this->apThemeStyles() . '<div style="display:flex;flex-wrap:wrap;gap:16px;margin-bottom:8px;">' . $cards . '</div>');
     }
 
     private function renderStatusBar(): HtmlString
@@ -778,7 +815,7 @@ html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
         }
 
         $relockBtn = $s->baseline_date
-            ? '<button wire:click="relockBaseline" style="background:#374151;color:#fbbf24;border:1px solid #78350f;border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;" title="Переопределить базовые данные с текущим периодом GSC">⟳ Базовые данные</button>'
+            ? '<button wire:click="relockBaseline" style="background:#374151;color:#fbbf24;border:1px solid #78350f;border-radius:6px;padding:5px 12px;font-size:14px;cursor:pointer;" title="Переопределить базовые данные с текущим периодом GSC">⟳ Базовые данные</button>'
             : '';
 
         $html = $this->apThemeStyles()
@@ -786,12 +823,12 @@ html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
             . '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">'
             . '<span style="font-weight:600;">' . $status . '</span>'
             . '<span class="nb-ap-muted">Запуск в ' . e($s->run_time) . ' UTC</span>'
-            . ($baselineInfo ? '<span class="nb-ap-muted" style="font-size:12px;">' . e($baselineInfo) . '</span>' : '')
-            . '<button wire:click="runNow" style="background:#1d4ed8;color:white;border:none;border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;" title="Боевой запуск (требует включённый автопилот)">▶ Запустить сейчас</button>'
-            . '<button wire:click="dryRun" style="background:#374151;color:#d1d5db;border:1px solid #4b5563;border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;" title="Только анализ — без AI-запросов и публикаций">🔍 Предварительный анализ</button>'
+            . ($baselineInfo ? '<span class="nb-ap-muted" style="font-size:14px;">' . e($baselineInfo) . '</span>' : '')
+            . '<button wire:click="runNow" style="background:#1d4ed8;color:white;border:none;border-radius:6px;padding:5px 12px;font-size:14px;cursor:pointer;" title="Боевой запуск (требует включённый автопилот)">▶ Запустить сейчас</button>'
+            . '<button wire:click="dryRun" style="background:#374151;color:#d1d5db;border:1px solid #4b5563;border-radius:6px;padding:5px 12px;font-size:14px;cursor:pointer;" title="Только анализ — без AI-запросов и публикаций">🔍 Предварительный анализ</button>'
             . $relockBtn
             . '</div>'
-            . '<div class="nb-ap-muted" style="margin-top:8px;font-size:12px;line-height:1.5;">' . e($runLine) . '</div>'
+            . '<div class="nb-ap-muted" style="margin-top:8px;font-size:14px;line-height:1.5;">' . e($runLine) . '</div>'
             . '</div>';
 
         return new HtmlString($html);
@@ -844,14 +881,14 @@ html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
         foreach ($rows as $row) {
             $sc    = $scenarioMap[$row->scenario] ?? $row->scenario;
             $st    = $statusColors[$row->status] ?? ['bg' => '#374151', 'text' => '#d1d5db', 'label' => $row->status];
-            $badge = "<span style='background:{$st['bg']};color:{$st['text']};border-radius:4px;padding:2px 7px;font-size:11px;'>{$st['label']}</span>";
+            $badge = "<span style='background:{$st['bg']};color:{$st['text']};border-radius:4px;padding:2px 7px;font-size:14px;'>{$st['label']}</span>";
             $model = e($row->ai_model) . ($row->ai_model_role === 'quality' ? ' ★' : '');
             $date  = $row->published_at ? substr($row->published_at, 0, 10) : substr($row->created_at, 0, 10);
             $tbody .= '<tr class="nb-ap-tr">'
                 . "<td class='nb-ap-cell nb-ap-muted'>{$date}</td>"
-                . "<td class='nb-ap-cell'>" . e(mb_substr($row->entity_name, 0, 40)) . "<br><span class='nb-ap-muted' style='font-size:11px;'>{$row->entity_type}:{$row->entity_id}</span></td>"
+                . "<td class='nb-ap-cell'>" . e(mb_substr($row->entity_name, 0, 40)) . "<br><span class='nb-ap-muted' style='font-size:14px;'>{$row->entity_type}:{$row->entity_id}</span></td>"
                 . "<td class='nb-ap-cell'>{$sc}</td>"
-                . "<td class='nb-ap-cell nb-ap-muted' style='font-size:11px;'>{$model}</td>"
+                . "<td class='nb-ap-cell nb-ap-muted' style='font-size:14px;'>{$model}</td>"
                 . "<td style='padding:8px 12px;'>{$badge}</td>"
                 . "<td class='nb-ap-cell nb-ap-muted'>\$" . number_format((float) $row->ai_cost_usd, 4) . '</td>'
                 . '</tr>';
@@ -879,7 +916,7 @@ html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
                 ->select(
                     'am.id', 'am.entity_type', 'am.entity_id', 'am.status',
                     'am.baseline_clicks', 'am.baseline_impressions', 'am.baseline_position',
-                    'am.cp14_clicks', 'am.cp28_clicks', 'am.cp56_clicks',
+                    'am.cp14_clicks', 'am.cp28_clicks', 'am.cp56_clicks', 'am.cp14_impressions','am.cp28_impressions','am.cp56_impressions',
                     'am.status_updated_at', 'ao.published_at',
                     DB::raw("COALESCE(p.name, kc.name, am.entity_id) as entity_name")
                 )
@@ -904,16 +941,16 @@ html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
         $th = fn ($l) => "<th class='nb-ap-th'>{$l}</th>";
 
         $thead = '<thead><tr>'
-            . $th('Страница') . $th('Базовые клики') . $th('14 дн.') . $th('28 дн.') . $th('56 дн.') . $th('Статус')
+            . $th('Страница') . $th('Базовые клики') . $th('14 дн. · предварительно') . $th('28 дн. · основная') . $th('56 дн. · долгосрочная') . $th('Статус')
             . '</tr></thead>';
 
         $tbody = '<tbody>';
         foreach ($rows as $row) {
             $st    = $statusColors[$row->status] ?? ['bg' => '#374151', 'text' => '#d1d5db', 'label' => $row->status];
-            $badge = "<span style='background:{$st['bg']};color:{$st['text']};border-radius:4px;padding:2px 7px;font-size:11px;'>{$st['label']}</span>";
+            $badge = "<span style='background:{$st['bg']};color:{$st['text']};border-radius:4px;padding:2px 7px;font-size:14px;'>{$st['label']}</span>";
 
-            $delta = function (?int $cp, int $base): string {
-                if ($cp === null) return '—';
+            $delta = function (?int $cp, float $base, ?int $impressions) use ($row): string {
+                if ($cp === null || $impressions<5 || $base<1 || $row->baseline_impressions<5) return 'Недостаточно данных';
                 if ($base === 0)  return (string) $cp;
                 $pct = round(($cp - $base) / $base * 100);
                 $col = $pct >= 0 ? '#86efac' : '#fca5a5';
@@ -924,9 +961,9 @@ html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
             $tbody .= '<tr class="nb-ap-tr">'
                 . "<td class='nb-ap-cell'>" . e(mb_substr($row->entity_name, 0, 35)) . "</td>"
                 . "<td class='nb-ap-cell nb-ap-muted'>{$row->baseline_clicks}</td>"
-                . "<td class='nb-ap-cell'>" . $delta($row->cp14_clicks, $row->baseline_clicks) . "</td>"
-                . "<td class='nb-ap-cell'>" . $delta($row->cp28_clicks, $row->baseline_clicks) . "</td>"
-                . "<td class='nb-ap-cell'>" . $delta($row->cp56_clicks, $row->baseline_clicks) . "</td>"
+                . "<td class='nb-ap-cell'>" . $delta($row->cp14_clicks, $row->baseline_clicks*14/28,$row->cp14_impressions) . "</td>"
+                . "<td class='nb-ap-cell'>" . $delta($row->cp28_clicks, $row->baseline_clicks*28/28,$row->cp28_impressions) . "</td>"
+                . "<td class='nb-ap-cell'>" . $delta($row->cp56_clicks, $row->baseline_clicks*28/28,$row->cp56_impressions) . "</td>"
                 . "<td style='padding:8px 12px;'>{$badge}</td>"
                 . '</tr>';
         }
@@ -945,11 +982,11 @@ html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
     {
         $html = $this->apThemeStyles()
             . '<div style="display:flex;gap:12px;align-items:flex-end;margin-bottom:12px;">'
-            . '<div><label class="nb-ap-muted" style="font-size:12px;">Период от</label><br>'
+            . '<div><label class="nb-ap-muted" style="font-size:14px;">Период от</label><br>'
             . '<input type="date" wire:model="report_from" class="nb-ap-input"></div>'
-            . '<div><label class="nb-ap-muted" style="font-size:12px;">Период до</label><br>'
+            . '<div><label class="nb-ap-muted" style="font-size:14px;">Период до</label><br>'
             . '<input type="date" wire:model="report_to" class="nb-ap-input"></div>'
-            . '<button wire:click="generateReport" style="background:#7c3aed;color:white;border:none;border-radius:6px;padding:8px 16px;font-size:13px;cursor:pointer;">Сформировать ZIP-отчёт</button>'
+            . '<button wire:click="generateReport" style="background:#7c3aed;color:white;border:none;border-radius:6px;padding:8px 16px;font-size:14px;cursor:pointer;">Сформировать ZIP-отчёт</button>'
             . '</div>';
         return new HtmlString($html);
     }
@@ -972,14 +1009,14 @@ html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
             'failed'     => ['bg' => '#fee2e2', 'text' => '#dc2626', 'label' => 'Ошибка'],
         ];
 
-        $th = fn ($l) => "<th style='padding:8px 12px;text-align:left;font-size:11px;text-transform:uppercase;color:#374151;border-bottom:2px solid #e5e7eb;background:#f9fafb;'>{$l}</th>";
+        $th = fn ($l) => "<th style='padding:8px 12px;text-align:left;font-size:14px;text-transform:uppercase;color:#374151;border-bottom:2px solid #e5e7eb;background:#f9fafb;'>{$l}</th>";
 
         $thead = '<thead><tr>' . $th('Период') . $th('Статус') . $th('Размер') . $th('Дата') . $th('Скачать / Ошибка') . '</tr></thead>';
 
         $tbody = '<tbody>';
         foreach ($reports as $r) {
             $st    = $statusColors[$r->status] ?? ['bg' => '#f3f4f6', 'text' => '#374151', 'label' => $r->status];
-            $badge = "<span style='display:inline-block;background:{$st['bg']};color:{$st['text']};border-radius:9999px;padding:2px 8px;font-size:11px;font-weight:600;'>{$st['label']}</span>";
+            $badge = "<span style='display:inline-block;background:{$st['bg']};color:{$st['text']};border-radius:9999px;padding:2px 8px;font-size:14px;font-weight:600;'>{$st['label']}</span>";
             $size  = $r->file_size ? number_format($r->file_size / 1024, 1) . ' KB' : '—';
             $date  = substr($r->created_at ?? '', 0, 10);
             $period= e($r->period_from) . ' — ' . e($r->period_to);
@@ -987,22 +1024,22 @@ html.dark .nb-ap-input{background:#1f2937;border-color:#374151;color:#e5e7eb;}
             $action = '';
             if ($r->status === 'ready' && $r->file_path && !$r->file_deleted_at) {
                 $url    = route('admin.reports.download', $r->id);
-                $action = "<a href='" . e($url) . "' style='color:#2563eb;text-decoration:none;font-size:12px;font-weight:500;'>⬇ Скачать ZIP</a>";
+                $action = "<a href='" . e($url) . "' style='color:#2563eb;text-decoration:none;font-size:14px;font-weight:500;'>⬇ Скачать ZIP</a>";
             } elseif ($r->status === 'ready' && $r->file_deleted_at) {
                 $deletedDate = $r->file_deleted_at->format('d.m.Y');
-                $action = "<span style='color:#9ca3af;font-size:11px;'>Удалён {$deletedDate}</span>";
+                $action = "<span style='color:#667085;font-size:14px;'>Удалён {$deletedDate}</span>";
             } elseif ($r->status === 'failed' && $r->error_message) {
                 $msg = mb_substr($r->error_message, 0, 200);
                 $msg = preg_replace('#[A-Za-z]:\\\\[^\s]+#', '[path]', $msg);
                 $msg = preg_replace('#/[a-z][a-z0-9/._-]*/[a-z][a-z0-9/._-]*\.php(:\d+)?#i', '[file]', $msg);
-                $action = "<span style='color:#dc2626;font-size:11px;'>" . e($msg) . '</span>';
+                $action = "<span style='color:#dc2626;font-size:14px;'>" . e($msg) . '</span>';
             }
 
             $tbody .= "<tr style='border-bottom:1px solid #f3f4f6;'>"
-                . "<td style='padding:8px 12px;font-size:12px;color:#111827;'>{$period}</td>"
+                . "<td style='padding:8px 12px;font-size:14px;color:#111827;'>{$period}</td>"
                 . "<td style='padding:8px 12px;'>{$badge}</td>"
-                . "<td style='padding:8px 12px;font-size:12px;color:#6b7280;'>{$size}</td>"
-                . "<td style='padding:8px 12px;font-size:12px;color:#6b7280;'>{$date}</td>"
+                . "<td style='padding:8px 12px;font-size:14px;color:#6b7280;'>{$size}</td>"
+                . "<td style='padding:8px 12px;font-size:14px;color:#6b7280;'>{$date}</td>"
                 . "<td style='padding:8px 12px;'>{$action}</td>"
                 . '</tr>';
         }

@@ -197,6 +197,7 @@ class SitemapController extends Controller
         $chunks = max(1, (int) ceil($count / self::PRODUCTS_PER_FILE));
 
         Cache::forget($prefix . 'index');
+        foreach (['categories','manual-categories','pages'] as $suffix) Cache::forget($prefix.$suffix);
         // Clear N+1 to cover the case where count just crossed a 500-multiple boundary.
         for ($i = 1; $i <= $chunks + 1; $i++) {
             Cache::forget($prefix . 'products:' . $i);

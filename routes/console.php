@@ -90,6 +90,13 @@ Schedule::call(function () {
   ->name('tech-seo-audit-trigger')
   ->withoutOverlapping(2);
 
+Schedule::call(function () {
+    \App\Http\Controllers\SitemapController::forgetProductCache();
+    \Illuminate\Support\Facades\Cache::put('seo-sitemap-seen',now()->toDateTimeString(),now()->addDays(2));
+})->everyMinute()->name('seo-sitemap-refresh')
+    ->when(fn () => now()->format('H:i') === substr(\App\Models\AutopilotSetting::current()->sitemap_update_time ?? '01:00',0,5))
+    ->withoutOverlapping(5);
+
 // Sitemap submission to GSC — weekly on the configured day+time (default Monday 01:30).
 Schedule::call(function () {
     try {
@@ -161,6 +168,19 @@ Schedule::job(new \App\Jobs\DiscoverKaspiCategoriesForSeoJob(true))
     ->dailyAt('00:55')->name('kaspi-category-seo-discovery-trigger')
     ->when(fn () => (bool) \App\Models\AutopilotSetting::current()->kaspi_cat_seo_enabled)
     ->withoutOverlapping(10);
+
+Schedule::call(function () {
+    if (config('queue.default') === 'sync' || \Illuminate\Support\Facades\Cache::has('seo-http-backoff')) return;
+    foreach (\Illuminate\Support\Facades\DB::table('seo_crawls')->where('state','running')
+        ->where('updated_at','<',now()->subMinutes(5))->pluck('id') as $id) {
+        \App\Jobs\CheckSeoPages::dispatch($id);
+    }
+})->everyFiveMinutes()->name('seo-audit-resume')->withoutOverlapping(5);
+
+Schedule::call(function () {
+    \Illuminate\Support\Facades\Cache::put('seo-scheduler-seen',now()->toDateTimeString(),now()->addMinutes(15));
+    if (config('queue.default') !== 'sync') \App\Jobs\SeoWorkerHeartbeat::dispatch();
+})->everyFiveMinutes()->name('seo-heartbeat')->withoutOverlapping(5);
 
 // Monthly ZIP report cleanup — keeps 4 latest, soft-deletes older files.
 // Runs at 04:00 on the 1st of each month; withoutOverlapping(5) prevents double-runs.

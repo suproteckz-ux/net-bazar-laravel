@@ -31,6 +31,7 @@ class AutopilotSetting extends Model
         'primary_seo_auto_publish',
         'new_products_enabled',
         'manual_cat_seo_enabled',
+        'audit_extended','audit_batch','audit_rpm',
         'kaspi_cat_seo_enabled',
         'batch_size',
         // Sitemap scheduling

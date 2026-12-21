@@ -21,6 +21,7 @@ class RunTechnicalSeoAuditJob implements ShouldQueue
     public function handle(TechnicalSeoAuditService $service): void
     {
         $service->run($this->isAuto);
+        if (config('queue.default') !== 'sync' && (!$this->isAuto || \App\Models\AutopilotSetting::current()->audit_extended)) app(\App\Services\Seo\PageAudit::class)->start(false);
     }
 
     public function uniqueId(): string
