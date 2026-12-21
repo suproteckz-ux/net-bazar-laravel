@@ -160,6 +160,14 @@ class CategoryPublishActionsTest extends TestCase
         $this->assertSame('draft', $row->seo_status);
     }
 
+    public function test_store_name_is_valid_but_spliced_text_is_blocked(): void
+    {
+        $this->assertFalse(SeoGenerationService::hasBrokenText('Купить в NetBazar'));
+        $this->assertTrue(SeoGenerationService::hasBrokenText('NetBazar купитьКупить'));
+        $this->assertTrue(SeoGenerationService::hasBrokenText('buyBuy'));
+        $this->assertTrue(SeoGenerationService::hasBrokenText('NetBazar.ть'));
+    }
+
     public function test_auto_publish_on_publishes_non_blocking(): void
     {
         $this->seedCategory('auto-02', 'Auto on test');

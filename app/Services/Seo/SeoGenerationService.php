@@ -210,7 +210,8 @@ class SeoGenerationService
         // Cyrillic lowercase immediately followed by uppercase (adjacent splice)
         if (preg_match('/[а-яё][А-ЯЁ]/u', $text)) return true;
         // Latin lowercase followed by uppercase inside a word (also indicates splicing)
-        if (preg_match('/[a-z][A-Z](?=[a-z])/', $text)) return true;
+        $withoutStoreName = preg_replace('/\bNetBazar\b/u', '', $text);
+        if (preg_match('/[a-z][A-Z](?=[a-z])/', $withoutStoreName)) return true;
         // Mid-word punctuation glitches like "онлайн.ть" or "NetBazar.ть"
         if (preg_match('/[a-zA-Zа-яёА-ЯЁ]\.[а-яё]/u', $text)) return true;
         return false;
