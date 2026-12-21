@@ -100,6 +100,27 @@ class IoCleanPhotosController
         return response()->json(compact('processed', 'skipped', 'errors', 'details'));
     }
 
+    public function check(Request $request): JsonResponse
+    {
+        $sha256s = $request->json('sha256s');
+        if (! is_array($sha256s) || count($sha256s) > 1000) {
+            return response()->json(['error' => 'invalid_input'], 422);
+        }
+        $valid = array_values(array_filter($sha256s, fn ($s) => is_string($s) && preg_match('/^[a-f0-9]{64}$/D', $s)));
+        $published = DB::table('supplier_media_io_clean')
+            ->whereIn('original_sha256', $valid)
+            ->pluck('original_sha256')
+            ->all();
+        $publishedSet = array_flip($published);
+        $notPublished = array_values(array_filter($valid, fn ($s) => ! isset($publishedSet[$s])));
+
+        return response()->json([
+            'published_count'     => count($published),
+            'not_published_count' => count($notPublished),
+            'not_published'       => $notPublished,
+        ]);
+    }
+
     public function status(): JsonResponse
     {
         $total = DB::table('supplier_media_io_clean')->count();
