@@ -242,6 +242,25 @@ body:has(dialog:modal) { overflow:hidden }
 .nb-quick a:hover { background:#343438 }
 .nb-tile-wrap .nb-tile__art { align-self:center }
 .nb-tile-wrap .nb-tile__label { overflow-wrap:anywhere; hyphens:auto }
+/* NB-UX-03 Homepage product blocks */
+.nb-home-block { max-width:1680px; margin:44px auto 0; padding-inline:var(--nb-gutter) }
+.nb-home-block:last-child { margin-bottom:60px }
+.nb-home-block__head { display:flex; align-items:baseline; justify-content:space-between; gap:16px; margin-bottom:14px }
+.nb-home-block__title { font-size:clamp(20px,1.75vw,28px); font-weight:800; font-family:var(--nb-font-display); letter-spacing:-.025em; color:#fff }
+.nb-home-block__more { font-size:15px; font-weight:600; color:var(--nb-accent); white-space:nowrap; flex:none }
+.nb-home-block__more:hover { color:var(--nb-accent-hover) }
+.nb-home-block .nb-grid { margin-top:0 }
+/* NB-UX-03 Typography */
+.nb-intro h1 { font-size:clamp(28px,2.4vw,36px) }
+.nb-card__price { font-size:24px }
+@media(max-width:768px) {
+  .nb-home-block { margin-top:28px }
+  .nb-home-block__title { font-size:18px }
+  .nb-home-block__more { font-size:14px }
+  .nb-home-block:last-child { margin-bottom:calc(100px + env(safe-area-inset-bottom)) }
+  .nb-intro h1 { font-size:clamp(24px,6vw,32px) }
+  .nb-card__price { font-size:20px }
+}
 @media(max-width:767px){.nb-quick a:nth-child(n+6){ display:none }}
 @media(min-width:1000px) and (max-width:1280px){.nb-tile-wrap .nb-tile { grid-template-columns:34% 1fr }}
 

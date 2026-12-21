@@ -78,6 +78,15 @@ return [
         ],
     ],
 
+    // ── Home page product blocks (category names from manual_categories) ───────
+    // Categories are looked up by exact name. Unknown names are silently skipped.
+    // "Popular" block is always prepended automatically.
+    'home_product_block_names' => [
+        'Автохимия',
+        'Офисные кресла',
+        'Кулеры',
+    ],
+
     // ── Home page benefit strip ──────────────────────────────────────────────
     // Allowed icons: truck, map-pin, shield-check, briefcase, file-text, credit-card
     'benefits' => [

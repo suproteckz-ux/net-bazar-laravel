@@ -178,4 +178,19 @@
     @endforeach
 </section>
 
+{{-- ════════════════════════ PRODUCT BLOCKS ══════════════════════════════════ --}}
+@foreach($productBlocks as $block)
+<section class="nb-home-block">
+    <div class="nb-home-block__head">
+        <h2 class="nb-home-block__title">{{ $block['title'] }}</h2>
+        <a href="{{ $block['link'] }}" class="nb-home-block__more">Смотреть все <span aria-hidden="true">→</span></a>
+    </div>
+    <div class="nb-grid">
+        @foreach($block['products'] as $product)
+            @include('catalog.item', ['product' => $product])
+        @endforeach
+    </div>
+</section>
+@endforeach
+
 @endsection
