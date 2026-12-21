@@ -47,7 +47,7 @@ class SupplierController extends Controller
     public function image(string $hash)
     {
         $row = DB::table('supplier_media as m')->join('supplier_product_media as x', 'x.sha256', '=', 'm.sha256')
-            ->join('products as p', 'p.sku', '=', 'x.sku')->where('p.source', 'io')->where('p.present', 1)
+            ->join('products as p', 'p.sku', '=', 'x.sku')->whereIn('p.source', ['io', 'vivid'])->where('p.present', 1)
             ->where('m.sha256', $hash)->select('m.encoded', 'm.mime')->first();
         abort_unless($row, 404);
 

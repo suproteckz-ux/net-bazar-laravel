@@ -52,7 +52,7 @@ class CatalogSyncController extends Controller
 
         DB::transaction(function () use ($rows, $deletions, &$upserted, &$deleted) {
             foreach (array_chunk(array_merge(array_column($rows,'sku'),array_filter($deletions,'is_string')),500) as $ids) {
-                abort_if(DB::table('products')->whereIn('sku',$ids)->where('source','io')->lockForUpdate()->first(),409);
+                abort_if(DB::table('products')->whereIn('sku',$ids)->whereIn('source',['io','vivid'])->lockForUpdate()->first(),409);
             }
             // Ensure the sentinel category exists even before all migrations run
             DB::table('source_categories')->insertOrIgnore([
