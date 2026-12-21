@@ -1,2 +1,4 @@
 *
 !.gitignore
+!io-photo-review/
+!io-photo-review/deploy-manifest.json
