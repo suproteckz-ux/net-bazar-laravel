@@ -371,3 +371,30 @@ a.nb-tree__row:not(.is-active) { color: #d4d8e3 }
   .nb-quick a,
   .nb-quick a:nth-child(n+3) { font-size: 12px; min-height: 34px; padding: 5px 10px }
 }
+
+/* NB-UX-01.3 ──────────────────────────────────────────────────────────── */
+/* Desktop: cap tile image height 165-196px → total tile ~220-250px */
+@media (min-width:1000px) {
+  .nb-tile-wrap .nb-tile__art {
+    aspect-ratio: unset;
+    height: clamp(165px, 13vw, 196px);
+    padding: 14px 22px;
+  }
+  .nb-tile-wrap .nb-tile__label { font-size: clamp(16px, 1.25vw, 19px) }
+}
+/* Uniform image-area background — wrap matches tile art bg */
+.nb-tile-wrap { background: #f4f5f7 }
+.nb-tile-wrap .nb-tile { background: #f4f5f7 }
+/* Mobile cookie banner: compact */
+@media (max-width:768px) {
+  body #nb-cookie-banner {
+    bottom: calc(72px + env(safe-area-inset-bottom));
+    padding: 10px 12px 12px;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  #nb-cookie-banner p { margin: 0 0 8px }
+  .nb-cookie-btns { flex-direction: row !important; gap: 6px !important }
+  #nb-cookie-accept  { padding: 7px 8px !important; font-size: 12px !important }
+  #nb-cookie-decline { padding: 7px 6px !important; font-size: 11px !important }
+}

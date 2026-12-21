@@ -38,7 +38,7 @@
     <p style="margin:0 0 13px;">
         Мы используем cookie для работы сайта и улучшения сервиса.
     </p>
-    <div style="display:flex;flex-direction:column;gap:7px;">
+    <div style="display:flex;flex-direction:column;gap:7px;" class="nb-cookie-btns">
         <button id="nb-cookie-accept"
                 style="width:100%;background:#FFD02E;color:#101113;
                        border:none;border-radius:6px;
