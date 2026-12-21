@@ -78,14 +78,15 @@ return [
         ],
     ],
 
-    // ── Home page product blocks (category names from manual_categories) ───────
-    // Categories are looked up by exact name. Unknown names are silently skipped.
-    // "Popular" block is always prepended automatically.
-    'home_product_block_names' => [
-        'Автохимия',
-        'Офисные кресла',
-        'Кулеры',
-    ],
+    // ── Home page product blocks ─────────────────────────────────────────────────
+    // home_featured_category_id: manual_categories.id → shown as "Рекомендуемые товары".
+    // Set via env HOME_FEATURED_CATEGORY_ID, or leave null to hide the featured block.
+    'home_featured_category_id' => env('HOME_FEATURED_CATEGORY_ID'),
+
+    // home_product_block_category_ids: manual_categories.id integers for category blocks.
+    // If empty → show blocks for ALL active HomeTiles with link_type=manual_category.
+    // If set → only tiles whose manual_category_id is in this list get a product block.
+    'home_product_block_category_ids' => [],
 
     // ── Home page benefit strip ──────────────────────────────────────────────
     // Allowed icons: truck, map-pin, shield-check, briefcase, file-text, credit-card

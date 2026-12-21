@@ -193,4 +193,19 @@
 </section>
 @endforeach
 
+{{-- ════════════════════════ BRANDS BLOCK ════════════════════════════════════ --}}
+@if(!empty($brandBlock))
+<section class="nb-brands" aria-label="Популярные бренды">
+    <div class="nb-brands__inner">
+        <h2 class="nb-brands__title">Популярные бренды</h2>
+        <div class="nb-brands__list">
+            @foreach($brandBlock as $brand => $cnt)
+            <a href="{{ route('catalog.index', ['q' => $brand]) }}"
+               class="nb-brand-chip">{{ e($brand) }}</a>
+            @endforeach
+        </div>
+    </div>
+</section>
+@endif
+
 @endsection

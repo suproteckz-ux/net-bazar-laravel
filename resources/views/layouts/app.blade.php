@@ -219,8 +219,8 @@
         </div>
 
         {{-- Col 2: Catalog --}}
-        <div class="nb-footer__col">
-            <h3 class="nb-overline" style="margin-bottom:16px;">Каталог</h3>
+        <div class="nb-footer__col nb-footer__col--toggle">
+            <h3 class="nb-overline">Каталог</h3>
             <ul>
                 <li><a href="{{ route('catalog.index', ['category' => '34e9b5d0f75a8dd2a4437425']) }}">Бытовая техника</a></li>
                 <li><a href="{{ route('catalog.index', ['category' => '6de353f47065ba6c7f96a205']) }}">Офисные кресла</a></li>
@@ -231,8 +231,8 @@
         </div>
 
         {{-- Col 3: Company --}}
-        <div class="nb-footer__col">
-            <h3 class="nb-overline" style="margin-bottom:16px;">Компания</h3>
+        <div class="nb-footer__col nb-footer__col--toggle">
+            <h3 class="nb-overline">Компания</h3>
             <ul>
                 <li><a href="{{ route('info.about') }}">О компании</a></li>
                 <li><a href="{{ route('info.contacts') }}">Контакты</a></li>
@@ -241,8 +241,8 @@
         </div>
 
         {{-- Col 4: Buyers --}}
-        <div class="nb-footer__col">
-            <h3 class="nb-overline" style="margin-bottom:16px;">Покупателям</h3>
+        <div class="nb-footer__col nb-footer__col--toggle">
+            <h3 class="nb-overline">Покупателям</h3>
             <ul>
                 <li><a href="{{ route('catalog.index') }}">Весь каталог</a></li>
                 <li><a href="{{ route('info.delivery') }}">Условия доставки</a></li>
@@ -310,6 +310,7 @@
 </nav>
 <script src="/js/catalog-ux.js?v={{ filemtime(public_path('js/catalog-ux.js')) }}" defer></script>
 <script src="/js/storefront.js?v={{ filemtime(public_path('js/storefront.js')) }}" defer></script>
+<script>document.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('.nb-footer__col--toggle>h3').forEach(function(h){h.addEventListener('click',function(){this.closest('.nb-footer__col--toggle').classList.toggle('is-open')})})});</script>
 @stack('analytics')
 @stack('json_ld')
 <x-cookie-banner />
