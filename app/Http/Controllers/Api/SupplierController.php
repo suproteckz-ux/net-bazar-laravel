@@ -51,6 +51,13 @@ class SupplierController extends Controller
             ->where('m.sha256', $hash)->select('m.encoded', 'm.mime')->first();
         abort_unless($row, 404);
 
+        // Serve watermark-removed version when available; fall back to original blob.
+        $cleanPath = storage_path('app/private/io-clean/'.$hash.'.png');
+        if (is_file($cleanPath)) {
+            return response(file_get_contents($cleanPath), 200, ['Content-Type' => 'image/png',
+                'X-Content-Type-Options' => 'nosniff', 'Cache-Control' => 'public, max-age=86400']);
+        }
+
         return response(base64_decode($row->encoded, true), 200, ['Content-Type' => $row->mime,
             'X-Content-Type-Options' => 'nosniff', 'Cache-Control' => 'public, max-age=86400']);
     }
