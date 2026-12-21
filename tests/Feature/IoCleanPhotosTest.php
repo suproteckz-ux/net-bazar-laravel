@@ -16,7 +16,7 @@ class IoCleanPhotosTest extends TestCase
     {
         parent::setUp();
         $this->token = str_repeat('a', 64);
-        config(['suppliers.io.token' => $this->token]);
+        config(['suppliers.io.offers_hash' => hash('sha256', $this->token)]);
     }
 
     private function auth(): array
