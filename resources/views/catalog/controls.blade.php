@@ -2,7 +2,13 @@
     <button type="button" class="nb-sections" data-drawer-open>Категории</button>
     <button type="button" class="nb-open-filter" aria-haspopup="dialog" aria-controls="nb-facet-panel">Фильтры и сортировка @if($filters)({{ count($filters) }})@endif</button>
     <dialog id="nb-facet-panel" aria-label="Фильтры и сортировка">
-        <button type="button" class="nb-close-filter" aria-label="Закрыть">×</button>
+        <div class="nb-panel-head">
+            <span class="nb-panel-title">Фильтры</span>
+            <button type="button" class="nb-close-filter" aria-label="Закрыть">×</button>
+        </div>
+        @if(isset($products) && method_exists($products, 'total') && $products->total() > 0)
+            <p class="nb-panel-count">{{ number_format($products->total(), 0, '.', ' ') }} товаров</p>
+        @endif
         <form class="nb-facets" method="get" action="{{ request()->url() }}">
             @foreach(['category','q'] as $param)
                 @if(is_string(request($param)) && request($param) !== '')
@@ -28,9 +34,7 @@
             </label>
             <label class="nb-only-stock"><input type="checkbox" name="stock" value="1" @checked(($filters['stock'] ?? '') === '1')> В наличии</label>
             <button type="submit" class="nb-apply">Применить</button>
-            @if($filters)
-                <a class="nb-reset" href="{{ request()->fullUrlWithoutQuery([...\App\Services\CatalogFilters::KEYS, 'page']) }}">Сбросить</a>
-            @endif
+            <a class="nb-reset{{ $filters ? '' : ' nb-reset--inactive' }}" href="{{ request()->fullUrlWithoutQuery([...\App\Services\CatalogFilters::KEYS, 'page']) }}">Сбросить</a>
         </form>
     </dialog>
 </div>
