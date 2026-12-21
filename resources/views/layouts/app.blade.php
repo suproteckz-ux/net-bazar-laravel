@@ -27,6 +27,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Montserrat:wght@700;800;900&display=swap&subset=cyrillic" rel="stylesheet">
 
     <link rel="stylesheet" href="/css/netbazar.css?v={{ filemtime(public_path('css/netbazar.css')) }}">
+    <link rel="stylesheet" href="/css/storefront-ux.css?v={{ filemtime(public_path('css/storefront-ux.css')) }}">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <meta name="wa-phone" content="{{ config('netbazar.contact.whatsapp') }}">
     <x-ga4-head />
@@ -62,7 +63,7 @@
         </a>
 
         <form class="nb-search" action="{{ route('catalog.index') }}" method="GET" role="search">
-            <input type="search" name="q" placeholder="Поиск товаров..." aria-label="Поиск по каталогу"
+            <input type="search" name="q" placeholder="Товар, бренд или артикул" aria-label="Поиск по каталогу"
                    value="{{ request('q', '') }}">
             <button type="submit" aria-label="Найти">
                 <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
@@ -94,9 +95,9 @@
 
     <a href="{{ route('home') }}" class="nb-logo">NET<span>BAZAR</span></a>
 
-    {{-- Inline search — visible ≥768 --}}
-    <form class="nb-search" action="{{ route('catalog.index') }}" method="GET" role="search" style="flex:1;margin-left:12px;">
-        <input type="search" name="q" placeholder="Поиск товаров..." aria-label="Поиск"
+    {{-- Global search --}}
+    <form class="nb-search" action="{{ route('catalog.index') }}" method="GET" role="search">
+        <input type="search" name="q" placeholder="Товар, бренд или артикул" aria-label="Поиск"
                value="{{ request('q', '') }}">
         <button type="submit" aria-label="Найти">
             <svg width="16" height="16" viewBox="0 0 18 18" fill="none">

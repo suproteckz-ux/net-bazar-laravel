@@ -84,7 +84,9 @@
             @endif
 
             {{-- Search within category --}}
+            @include('catalog.branches')
             <div class="nb-filters">
+                <button type="button" class="nb-sections" data-drawer-open>Категории ↓</button>
                 <form class="nb-search" action="{{ route('manual-category.show', ['slug' => $category->slug]) }}" method="GET" role="search">
                     <input type="search" name="q" value="{{ $q }}"
                            placeholder="Поиск по категории..." aria-label="Поиск">
@@ -95,11 +97,14 @@
                         </svg>
                     </button>
                 </form>
+                @if($q !== '')
+                    <a class="nb-reset" href="{{ request()->fullUrlWithoutQuery(['q','page']) }}">Сбросить поиск</a>
+                @endif
             </div>
 
             {{-- Product grid --}}
             @if($products->isEmpty())
-                <p class="nb-body" style="margin-top: 32px;">По вашему запросу ничего не найдено.</p>
+                <p class="nb-body" style="margin-top: 32px;">{{ $q !== '' ? 'По вашему запросу ничего не найдено. Проверьте артикул или сократите запрос.' : 'Здесь пока ничего не найдено. Выберите другой раздел каталога.' }}</p>
             @else
                 <div class="nb-grid">
                     @foreach($products as $product)
@@ -119,11 +124,7 @@
                                 @endif
                             </div>
                             <div class="nb-card__body">
-                                <span class="nb-card__brand">{{ $product->brand ? mb_strtoupper($product->brand) : '' }}</span>
-                                <h2 class="nb-card__title">{{ $product->name }}</h2>
-                                @if(isset($product->article))
-                                    <span>{{ $product->quantity > 0 ? 'В наличии · Поставка 1–2 дня' : 'Нет в наличии' }}</span>
-                                @endif
+                                @include('catalog.card-summary')
                                 <div class="nb-card__foot">
                                     <span class="nb-card__price nb-price">
                                         {{ number_format((float)$product->price_kzt, 0, '.', ' ') }}

@@ -60,7 +60,7 @@ class CatalogController extends Controller
             ->leftJoin('kaspi_content as kc', 'kc.sku', '=', 'p.sku')
             ->where('p.present', 1)
             ->select(
-                'sp.article', 'p.quantity', 'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
+                'sp.article', 'p.quantity', 'p.available', 'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
                 'p.source_photos_json', 'p.editorial_photos_json',
                 'kc.photos_json as kaspi_photos_json',
                 'kc.manual_photos_json'
@@ -174,7 +174,7 @@ class CatalogController extends Controller
                 }
             })
             ->select(
-                'sp.article', 'p.quantity', 'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
+                'sp.article', 'p.quantity', 'p.available', 'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
                 'p.source_photos_json', 'p.editorial_photos_json',
                 'kc.photos_json as kaspi_photos_json',
                 'kc.manual_photos_json'
@@ -224,7 +224,7 @@ class CatalogController extends Controller
             ->leftJoin('kaspi_content as kc', 'kc.sku', '=', 'p.sku')
             ->where('p.present', 1)
             ->select(
-                'sp.article', 'p.quantity', 'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
+                'sp.article', 'p.quantity', 'p.available', 'p.sku', 'p.url_slug', 'p.name', 'p.brand', 'p.price_kzt',
                 'p.source_photos_json', 'p.editorial_photos_json',
                 'kc.photos_json as kaspi_photos_json',
                 'kc.manual_photos_json'

@@ -20,7 +20,7 @@
             $nodeKey     = $node->node_key  ?? ('kaspi:' . $node->id);
             $hasChildren = !empty($node->children);
             $isOpen      = in_array($nodeKey, $activePath, true);
-            $isActive    = ($activePath !== [] && $nodeKey === end($activePath));
+            $isActive    = ($activePath !== [] && $nodeKey === $activePath[0]);
             if ($nodeType === 'manual') {
                 $href = route('manual-category.show', ['slug' => $node->url_slug]);
             } else {

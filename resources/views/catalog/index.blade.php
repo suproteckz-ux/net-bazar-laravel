@@ -94,13 +94,14 @@
             @endif
 
             {{-- Filter / search bar --}}
+            @include('catalog.branches')
             <div class="nb-filters">
+                <button type="button" class="nb-sections" data-drawer-open>Категории ↓</button>
+                @if($categoryId)
                 <form class="nb-search" action="{{ route('catalog.index') }}" method="GET" role="search">
-                    @if($categoryId)
-                        <input type="hidden" name="category" value="{{ $categoryId }}">
-                    @endif
+                    <input type="hidden" name="category" value="{{ $categoryId }}">
                     <input type="search" name="q" value="{{ $q }}"
-                           placeholder="Поиск по каталогу..." aria-label="Поиск">
+                           placeholder="Поиск в категории" aria-label="Поиск">
                     <button type="submit" aria-label="Найти">
                         <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
                             <circle cx="7.5" cy="7.5" r="5.5" stroke="currentColor" stroke-width="1.6"/>
@@ -108,11 +109,15 @@
                         </svg>
                     </button>
                 </form>
+                @endif
+                @if($q !== '')
+                    <a class="nb-reset" href="{{ request()->fullUrlWithoutQuery(['q','page']) }}">Сбросить поиск</a>
+                @endif
             </div>
 
             {{-- Product grid --}}
             @if($products->isEmpty())
-                <p class="nb-body" style="margin-top: 32px;">По вашему запросу ничего не найдено.</p>
+                <p class="nb-body" style="margin-top: 32px;">{{ $q !== '' ? 'По вашему запросу ничего не найдено. Проверьте артикул или сократите запрос.' : 'Здесь пока ничего не найдено. Выберите другой раздел каталога.' }}</p>
             @else
                 <div class="nb-grid">
                     @foreach($products as $product)
@@ -132,11 +137,7 @@
                                 @endif
                             </div>
                             <div class="nb-card__body">
-                                <span class="nb-card__brand">{{ $product->brand ? mb_strtoupper($product->brand) : '' }}</span>
-                                <h2 class="nb-card__title">{{ $product->name }}</h2>
-                                @if(isset($product->article))
-                                    <span>{{ $product->quantity > 0 ? 'В наличии · Поставка 1–2 дня' : 'Нет в наличии' }}</span>
-                                @endif
+                                @include('catalog.card-summary')
                                 <div class="nb-card__foot">
                                     <span class="nb-card__price nb-price">
                                         {{ number_format((float)$product->price_kzt, 0, '.', ' ') }}

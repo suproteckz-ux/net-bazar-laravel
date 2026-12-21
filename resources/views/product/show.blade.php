@@ -164,12 +164,7 @@
         {{-- ── Gallery ──────────────────────────────────────────── --}}
         <div>
             <div class="nb-gallery__main">
-                {{-- Favourite placeholder (reserved) --}}
-                <button class="nb-gallery__fav" aria-label="В избранное">
-                    <svg width="20" height="20" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M11 18.5S3 13 3 7.5A4 4 0 0111 5.4 4 4 0 0119 7.5C19 13 11 18.5 11 18.5z" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                </button>
+
 
                 @if(count($photos) > 0)
                     <img id="nb-main-photo" src="{{ $photos[0] }}" alt="{{ $product->name }}">
@@ -193,7 +188,7 @@
 
         {{-- ── Product info ──────────────────────────────────────── --}}
         <div>
-            @if($product->brand)
+            @if($product->brand && strcasecmp(trim($product->brand), 'no brand') !== 0)
                 <p class="nb-pdp__brand">{{ mb_strtoupper($product->brand) }}</p>
             @endif
 
@@ -213,6 +208,8 @@
                     };
                 @endphp
                 <p class="nb-pdp__stock" style="{{ $stockStyle }}">{{ $stockLabel }}</p>
+            @elseif($product->available && $product->present)
+                <p class="nb-pdp__stock">В наличии</p>
             @endif
 
             <div class="nb-rule"></div>
@@ -248,7 +245,7 @@
                         </svg>
                     </a>
                 @endif
-                <form method="POST" action="{{ route('cart.items.store') }}" class="nb-cart-form"
+                <form method="POST" action="{{ route('cart.items.store') }}" id="nb-add-product" class="nb-cart-form"
                       data-product-name="{{ $product->name }}"
                       data-sku="{{ $product->sku }}">
                     @csrf
@@ -269,12 +266,14 @@
             </div>
 
             {{-- Key attributes (first 6) --}}
+            <a class="nb-terms" href="{{ route('info.delivery') }}">Доставка и оплата →</a>
+
             @if(count($attributes) > 0)
                 <dl class="nb-attrs">
                     @foreach(array_slice($attributes, 0, 6) as $attr)
                         <div class="nb-attrs__row">
                             <dt>{{ $attr['name'] }}</dt>
-                            <dd>{{ $attr['value'] }}</dd>
+                            <dd>{{ match ($attr['value']) { 'true' => 'Да', 'false' => 'Нет', default => $attr['value'] } }}</dd>
                         </div>
                     @endforeach
                 </dl>
@@ -310,7 +309,7 @@
                         @foreach($attributes as $attr)
                             <div class="nb-specs__row">
                                 <dt>{{ $attr['name'] }}</dt>
-                                <dd>{{ $attr['value'] }}</dd>
+                                <dd>{{ match ($attr['value']) { 'true' => 'Да', 'false' => 'Нет', default => $attr['value'] } }}</dd>
                             </div>
                         @endforeach
                     </dl>
@@ -337,6 +336,8 @@
            data-ym-goal="kaspi_redirect">
             Купить на Kaspi
         </a>
+    @elseif($isOrderable)
+        <button form="nb-add-product" type="submit" class="nb-btn nb-btn--primary">В корзину</button>
     @endif
 </div>
 

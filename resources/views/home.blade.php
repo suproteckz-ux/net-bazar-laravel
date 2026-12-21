@@ -67,63 +67,25 @@
 @endpush
 
 @section('content')
-
-{{-- ══════════════════════════ HERO ══════════════════════════════════════════ --}}
-<section class="nb-hero" aria-label="Главный баннер">
-
-    {{-- Copy block: static on mobile (appears first), absolute on desktop --}}
-    <div class="nb-hero__copy">
-        <div class="nb-hero__kicker">
-            <i aria-hidden="true"></i>
-            <span>МАГАЗИН NETBAZAR</span>
-        </div>
-        <h1 class="nb-hero__title">
-            Бытовая техника,<br>
-            <em>кресла, кулеры,</em><br>
-            химия и автоаксессуары
-        </h1>
-        <p class="nb-hero__lead">
-            Всё, что нужно для дома, офиса и вашего авто — в одном магазине.
-        </p>
-        <div class="nb-hero__cta">
-            <a href="{{ route('catalog.index') }}" class="nb-btn nb-btn--primary">
-                Перейти в каталог
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8h10M8 3l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-            </a>
-        </div>
-    </div>
-
-    {{-- Hero art: static on mobile (appears below copy), absolute on desktop --}}
-    @if($heroImage)
-        <img class="nb-hero__art" src="{{ $heroImage }}" alt="" aria-hidden="true">
-    @endif
-
-    {{-- Gradient overlays (desktop/tablet) --}}
-    <div class="nb-hero__fade-l" aria-hidden="true"></div>
-    <div class="nb-hero__fade-r" aria-hidden="true"></div>
-    <div class="nb-hero__fade-b" aria-hidden="true"></div>
-
-    {{-- Right claims stack (desktop only) --}}
-    <div class="nb-hero__claims" aria-hidden="true">
-        <i></i>
-        <ul>
-            <li>КАЧЕСТВО</li>
-            <li>ГАРАНТИЯ</li>
-            <li>ДОСТАВКА</li>
-            <li class="is-dim">ПО ВСЕМУ</li>
-            <li class="is-dim">КАЗАХСТАНУ</li>
-        </ul>
-    </div>
-
+<section class="nb-intro">
+    <h1>Бытовая техника, кресла, кулеры, химия и автоаксессуары</h1>
+    <a href="{{ route('catalog.index') }}" class="nb-btn nb-btn--primary">Весь каталог <span aria-hidden="true">→</span></a>
 </section>
 
-{{-- ════════════════════ MARKETING CATEGORY TILES ════════════════════════════ --}}
 @if($tiles->isNotEmpty() || !empty($supplierRoot))
 <nav class="nb-tiles" aria-label="Категории товаров">
     @if(!empty($supplierRoot))
-        <a class="nb-tile" href="{{ route('manual-category.show', $supplierRoot->slug) }}"><div class="nb-tile__foot"><span class="nb-tile__label">{{ $supplierRoot->name }}</span></div></a>
+        <a class="nb-tile" href="{{ route('manual-category.show', $supplierRoot->slug) }}">
+            <img class="nb-tile__art" src="/images/categories/fluids.svg" alt="">
+            <div class="nb-tile__foot">
+                <span class="nb-tile__label">{{ $supplierRoot->name }}</span>
+                <span class="nb-tile__go" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                        <path d="M3 8h10M8 3l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                </span>
+            </div>
+        </a>
     @endif
     @foreach($tiles as $tile)
         @php $tileUrl = $tile->resolveUrl(); @endphp
@@ -133,9 +95,9 @@
            data-ga4-placement="home_tile">
             @if($tile->imageUrl())
                 <img class="nb-tile__art"
-                     src="{{ $tile->imageUrl() }}"
+                     src="{{ $tile->imageUrl() === '/images/categories/chem.png' && mb_strtolower(trim($tile->label)) === 'красота и здоровье' ? '/images/categories/care.svg' : $tile->imageUrl() }}"
                      alt="{{ e($tile->image_alt ?: $tile->label) }}"
-                     loading="lazy">
+                     loading="{{ $loop->index < 3 ? 'eager' : 'lazy' }}">
             @endif
             <div class="nb-tile__foot">
                 <span class="nb-tile__label">{{ $tile->label }}</span>
