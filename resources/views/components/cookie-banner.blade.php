@@ -47,9 +47,9 @@
             Принять
         </button>
         <button id="nb-cookie-decline"
-                style="width:100%;background:transparent;color:#71767E;
-                       border:1px solid #3A3D44;border-radius:6px;
-                       padding:8px 14px;font-size:13px;
+                style="width:100%;background:#1E2126;color:#BEC3CC;
+                       border:1px solid #4A4E56;border-radius:6px;
+                       padding:8px 14px;font-size:13px;font-weight:600;
                        cursor:pointer;">
             Отклонить необязательные
         </button>

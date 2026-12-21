@@ -88,7 +88,7 @@ class HomeController extends Controller
                 ->select($select)
                 ->orderByRaw(CatalogController::sortSql())
                 ->orderBy('pmc.sort_order')
-                ->limit(6)->get();
+                ->limit(4)->get();
 
             if ($featured->isNotEmpty()) {
                 $blocks[] = [
@@ -126,19 +126,20 @@ class HomeController extends Controller
                     ->select($select)
                     ->orderByRaw(CatalogController::sortSql())
                     ->orderBy('pmc.sort_order')->orderByDesc('p.price_kzt')
-                    ->limit(6)->get();
+                    ->limit(4)->get();
             } else {
+                $catIds = $this->kaspiDescendants($tile->kaspi_category_id);
                 $products = DB::table('products as p')
                     ->join('product_kaspi_categories as pkc', 'pkc.sku', '=', 'p.sku')
                     ->leftJoin('supplier_products as sp', 'sp.sku', '=', 'p.sku')
                     ->leftJoin('kaspi_content as kc', 'kc.sku', '=', 'p.sku')
-                    ->where('pkc.category_id', $tile->kaspi_category_id)
+                    ->whereIn('pkc.category_id', $catIds)
                     ->where('p.present', 1)->where('p.available', 1)
                     ->whereRaw($hasPhoto)
                     ->select($select)
                     ->orderByRaw(CatalogController::sortSql())
                     ->orderByDesc('p.price_kzt')
-                    ->limit(6)->get();
+                    ->limit(4)->get();
             }
 
             if ($products->isEmpty()) {
@@ -160,11 +161,30 @@ class HomeController extends Controller
         return DB::table('products')
             ->where('present', 1)->where('available', 1)
             ->whereNotNull('brand')->where('brand', '!=', '')
+            ->where('brand', '!=', 'No Brand')
             ->selectRaw('brand, COUNT(*) as cnt')
             ->groupBy('brand')
             ->orderByDesc('cnt')
             ->limit(16)
             ->pluck('cnt', 'brand')
             ->toArray();
+    }
+
+    private function kaspiDescendants(string $rootId): array
+    {
+        $all = [$rootId];
+        $queue = [$rootId];
+        for ($depth = 0; $depth < 3 && ! empty($queue); $depth++) {
+            $children = DB::table('kaspi_categories')
+                ->whereIn('parent_id', $queue)
+                ->pluck('id')
+                ->toArray();
+            if (empty($children)) {
+                break;
+            }
+            $all = array_merge($all, $children);
+            $queue = $children;
+        }
+        return $all;
     }
 }

@@ -19,7 +19,8 @@
 .nb-intro .nb-btn,.nb-product .nb-btn,.nb-pdp__buybar .nb-btn { border-radius:10px; box-shadow:none; font-weight:700 }
 .nb-intro .nb-btn { height:50px; white-space:nowrap }
 .nb-intro .nb-btn span { font-size:23px }
-.nb-tiles { grid-template-columns:repeat(3,minmax(0,1fr)); padding-top:0; gap:16px }
+.nb-tiles { padding-top:0 }
+@media(min-width:768px){ .nb-tiles { grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px } }
 .nb-tile { display:flex; flex-direction:column; height:auto; border-radius:12px }
 .nb-tile__art { position:static; height:clamp(156px,13vw,216px); object-fit:contain; background:#161719 }
 .nb-tile__foot { position:static; height:auto; padding:14px 18px; flex:1; background:#202125 }
@@ -264,6 +265,19 @@ body:has(dialog:modal) { overflow:hidden }
 @media(max-width:767px){.nb-quick a:nth-child(n+6){ display:none }}
 @media(min-width:1000px) and (max-width:1280px){.nb-tile-wrap .nb-tile { grid-template-columns:34% 1fr }}
 
+/* NB-UX-03.1 — Mobile overflow fixes ───────────────────────────────────── */
+/* Reduce gutter on mobile so nb-intro / product-blocks / brands don't overflow */
+@media(max-width:767px) {
+  :root { --nb-gutter: 16px }
+  /* Explicit inline padding for elements that use var(--nb-gutter) */
+  .nb-intro { padding-inline: 16px }
+  .nb-home-block { padding-inline: 16px }
+  .nb-brands { padding-inline: 16px }
+  .nb-quick { padding-left: 16px; padding-right: 16px }
+  /* Safety net — prevents any stray element from creating a horizontal scrollbar */
+  body { overflow-x: hidden }
+}
+
 .nb-badge[hidden] { display:none }
 .nb-tile-wrap .nb-tile:focus-visible { outline-offset:-3px }
 @media(max-width:768px) {
@@ -308,11 +322,11 @@ body:has(dialog:modal) { overflow:hidden }
   height: auto;
   aspect-ratio: 1;
   object-fit: contain;
-  background: #f4f5f7;
+  background: #fff;
   mix-blend-mode: normal;
   mask: none;
   clip-path: none;
-  padding: 12% 15%;
+  padding: 8% 10%;
   align-self: auto;
   flex-shrink: 0;
 }
@@ -373,7 +387,7 @@ a.nb-tree__row:not(.is-active) { color: #d4d8e3 }
 /* Mobile tile overrides ≤999px */
 @media (max-width:999px) {
   .nb-tile-wrap .nb-tile { display: flex; flex-direction: column; min-height: 0 }
-  .nb-tile-wrap .nb-tile__art { aspect-ratio: 1; height: auto; padding: 10% }
+  .nb-tile-wrap .nb-tile__art { aspect-ratio: 1; height: auto; padding: 8% }
   .nb-tile-wrap .nb-tile__foot { flex-direction: row; justify-content: space-between; align-items: center; padding: 10px 12px }
   .nb-tile-wrap .nb-tile__label { font-size: 14px }
   .nb-tile-wrap .nb-tile__go { width: 24px; height: 24px }
@@ -381,12 +395,12 @@ a.nb-tree__row:not(.is-active) { color: #d4d8e3 }
 /* Mobile tile overrides ≤768px */
 @media (max-width:768px) {
   .nb-tile-wrap .nb-tile { display: flex; flex-direction: column }
-  .nb-tile-wrap .nb-tile__art { aspect-ratio: 1; height: auto; padding: 10% }
+  .nb-tile-wrap .nb-tile__art { aspect-ratio: 1; height: auto; padding: 8% }
   .nb-tile-wrap .nb-tile__label { font-size: 13px }
   .nb-tile-wrap .nb-tile__go { width: 22px; height: 22px }
   .nb-tile-wrap:last-child:nth-child(odd) .nb-tile { display: flex; flex-direction: column }
-  .nb-tile-wrap:last-child:nth-child(odd) .nb-tile__art { aspect-ratio: 2; height: auto; padding: 7% 15% }
-  .nb-quick { gap: 5px; padding: 5px var(--nb-gutter) }
+  .nb-tile-wrap:last-child:nth-child(odd) .nb-tile__art { aspect-ratio: 2; height: auto; padding: 7% 10% }
+  .nb-quick { gap: 5px; padding: 5px 16px }
   .nb-quick a,
   .nb-quick a:nth-child(n+3) { font-size: 12px; min-height: 34px; padding: 5px 10px }
 }
@@ -401,9 +415,9 @@ a.nb-tree__row:not(.is-active) { color: #d4d8e3 }
   }
   .nb-tile-wrap .nb-tile__label { font-size: clamp(16px, 1.25vw, 19px) }
 }
-/* Uniform image-area background — wrap matches tile art bg */
-.nb-tile-wrap { background: #f4f5f7 }
-.nb-tile-wrap .nb-tile { background: #f4f5f7 }
+/* Uniform image-area background — white to match product photo backgrounds */
+.nb-tile-wrap { background: #fff }
+.nb-tile-wrap .nb-tile { background: #fff }
 /* Mobile cookie banner: compact */
 @media (max-width:768px) {
   body #nb-cookie-banner {

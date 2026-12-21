@@ -96,12 +96,14 @@
         @if($tileUrl)
         @php
             $image = $tile->imageUrl();
-            $photo = match ($image) {
-                '/images/categories/chem.png' => 'beauty',
-                '/images/categories/chairs.png' => str_contains(mb_strtolower($tile->label), 'подголов') ? 'head' : 'chairs',
-                '/images/categories/tech.png' => 'tech',
-                '/images/categories/coolers.png' => 'home',
-                '/images/categories/auto.png' => 'auto',
+            $photo = match (true) {
+                $image === '/images/categories/chem.png' => 'beauty',
+                $image === '/images/categories/chairs.png' && str_contains(mb_strtolower($tile->label), 'подголов') => 'head',
+                $image === '/images/categories/chairs.png' => 'chairs',
+                $image === '/images/categories/tech.png' => 'tech',
+                $image === '/images/categories/coolers.png' && str_contains(mb_strtolower($tile->label), 'кулер') => 'home',
+                $image === '/images/categories/coolers.png' => 'tech',
+                $image === '/images/categories/auto.png' => 'auto',
                 default => null,
             };
             $key = match ($tile->link_type) {
@@ -197,7 +199,7 @@
 @if(!empty($brandBlock))
 <section class="nb-brands" aria-label="Популярные бренды">
     <div class="nb-brands__inner">
-        <h2 class="nb-brands__title">Популярные бренды</h2>
+        <h2 class="nb-brands__title">Наши бренды</h2>
         <div class="nb-brands__list">
             @foreach($brandBlock as $brand => $cnt)
             <a href="{{ route('catalog.index', ['q' => $brand]) }}"
