@@ -102,11 +102,11 @@ class ChairsImport extends SupplierImport
             }
 
             if (! $daily) {
-                // Cross-catalog deduplication: report if another supplier already holds this article
+                // Cross-catalog deduplication: report if ANY other supplier already holds this article
                 $dup = DB::table('supplier_products as sp')
                     ->join('products as p', 'p.sku', '=', 'sp.sku')
                     ->where('sp.normalized_article', $normalized)
-                    ->whereIn('sp.supplier_code', ['io', 'vivid'])
+                    ->where('sp.supplier_code', '!=', 'chairs')
                     ->select('sp.supplier_code', 'sp.sku', 'p.name', 'p.brand')
                     ->first();
                 if ($dup) {
@@ -133,7 +133,7 @@ class ChairsImport extends SupplierImport
                 ]);
                 DB::table('products')->insert($data + [
                     'sku' => $sku, 'source' => 'chairs', 'url_slug' => $slug,
-                    'exclude_from_feed_sync' => 1, 'present' => 1,
+                    'exclude_from_feed_sync' => 1, 'present' => 0,
                     'source_offer_id' => $sku, 'source_category_id' => '__export_no_category__',
                     'source_category_path' => '',
                 ]);

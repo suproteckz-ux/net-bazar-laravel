@@ -113,7 +113,15 @@ class ChairsTest extends TestCase
                            'sha256' => $hash, 'bytes' => strlen($data)];
         $this->postJson($this->path, $this->body([$row]))->assertOk();
 
+        // Imported products are staged (present=0) — not visible in catalog until published
         $catSlug = DB::table('manual_categories')->whereNull('parent_id')->value('slug');
+        $this->get('/category/'.$catSlug)->assertOk()->assertDontSee('Офисное кресло Метро');
+        $this->assertDatabaseHas('products', ['source' => 'chairs', 'present' => 0]);
+
+        // After chairs:publish they become visible with the correct status label
+        $this->artisan('chairs:publish')->assertSuccessful();
+        $this->assertDatabaseHas('products', ['source' => 'chairs', 'present' => 1]);
+
         $this->get('/category/'.$catSlug)
             ->assertOk()
             ->assertSee('Офисное кресло Метро')
