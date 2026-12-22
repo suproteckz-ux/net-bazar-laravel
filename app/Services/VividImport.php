@@ -50,7 +50,7 @@ class VividImport extends SupplierImport
                 $links = $this->categories($row, $revision);
                 $data += ['name' => $row['name'], 'brand' => $row['brand']];
                 $map += ['article' => $row['article'], 'normalized_article' => self::normalize($row['article']),
-                    'attributes' => json_encode($row['attributes'], JSON_UNESCAPED_UNICODE), 'indexable' => $old?->indexable ?? false];
+                    'attributes' => json_encode($row['attributes'], JSON_UNESCAPED_UNICODE), 'indexable' => $old?->indexable ?? true];
                 if (! $old || $images) {
                     $data['source_photos_json'] = json_encode(array_values($images));
                     $map['media'] = json_encode(array_keys($images));
@@ -89,6 +89,9 @@ class VividImport extends SupplierImport
                 'state' => $q ? 'in_stock' : 'out_of_stock', 'present_export' => 1, 'updated_at' => now()->toISOString()]);
         }
         abort_if($lost * 10 > $positive * 3, 409);
+        if (! $daily) {
+            DB::afterCommit(fn () => \App\Http\Controllers\SitemapController::forgetProductCache());
+        }
     }
 
     private function publicText(mixed $value, int $limit, bool $optional): void
@@ -117,7 +120,7 @@ class VividImport extends SupplierImport
                 $slug = 'auto-'.substr($key, 0, 18);
                 abort_if(DB::table('manual_categories')->where('slug', $slug)->exists(), 409);
                 $local = DB::table('manual_categories')->insertGetId(['name' => $label, 'slug' => $slug, 'is_active' => true, 'parent_id' => $parent, 'kaspi_parent_id' => null]);
-                DB::table('supplier_categories')->insert($identity + ['manual_category_id' => $local, 'source_name' => $label, 'revision' => $revision, 'indexable' => false]);
+                DB::table('supplier_categories')->insert($identity + ['manual_category_id' => $local, 'source_name' => $label, 'revision' => $revision, 'indexable' => true]);
             }
             $links[] = $parent = $local;
         }

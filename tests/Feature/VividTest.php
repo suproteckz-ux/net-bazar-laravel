@@ -32,6 +32,29 @@ class VividTest extends TestCase
             'category' => 'Автохимия', 'kind' => 'Очистители', 'description' => 'Описание', 'attributes' => ['Размер' => 'XL'], 'media' => []];
     }
 
+    public function test_public_catalog_sitemap_repair_and_automatic_discovery(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+        $this->postJson($this->path, $this->body([$this->row()]))->assertOk();
+        $slug = DB::table('products')->value('url_slug');
+        $category = DB::table('manual_categories')->value('slug');
+        $this->assertDatabaseHas('supplier_products', ['indexable' => true]);
+        $this->assertSame(3, DB::table('supplier_categories')->where('indexable', true)->count());
+        DB::table('supplier_products')->update(['indexable' => false]);
+        DB::table('supplier_categories')->update(['indexable' => false]);
+        $this->get('/sitemap-manual-categories.xml')->assertOk()->assertDontSee($category);
+        $this->artisan('vivid:index 2 3 --apply')->assertFailed();
+        $this->artisan('vivid:index 1 3')->assertSuccessful();
+        $this->assertDatabaseHas('supplier_products', ['indexable' => false]);
+        $this->artisan('vivid:index 1 3 --apply')->assertSuccessful();
+        $this->artisan('vivid:index 1 3 --apply')->expectsOutputToContain('товаров 0')->assertSuccessful();
+        $this->get('/sitemap-products-1.xml')->assertOk()->assertSee('/product/'.$slug);
+        $this->get('/sitemap-manual-categories.xml')->assertOk()->assertSee('/category/'.$category);
+        $pipeline = app(\App\Services\Seo\PrimarySeoPipelineService::class);
+        $this->assertEquals(1, $pipeline->runDiscovery(true)->dispatched);
+        $this->assertEquals(3, $pipeline->runManualCategoryDiscovery(true)->dispatched);
+    }
+
     public function test_disabled_and_isolated(): void
     {
         $b = $this->body([$this->row()]);

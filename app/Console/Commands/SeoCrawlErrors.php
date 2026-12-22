@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\DB;
 
 class SeoCrawlErrors extends Command
 {
-    protected $signature = 'seo:crawl-errors {--retry= : ID последнего полного обхода}';
+    protected $signature = 'seo:crawl-errors {--retry= : ID последнего полного обхода} {--connections= : Только первые N ошибок соединения}';
 
     protected $description = 'Показать ошибки полного обхода или вернуть только ERROR в очередь';
 
@@ -38,13 +38,28 @@ class SeoCrawlErrors extends Command
             }
         }
         if ($this->option('retry') === null) {
+            $issues = app(\App\Services\Seo\SeoStatus::class)->blockers();
+            $this->info($issues ? 'Блокировки автопилота · '.implode(' · ', $issues) : 'Проверки включения автопилота пройдены');
             return self::SUCCESS;
+        }
+        if (($limit = $this->option('connections')) !== null) {
+            if (! ctype_digit($limit) || (int) $limit < 1) {
+                return self::FAILURE;
+            }
+            $ids = (clone $failed)->where('issues', 'like', '%ConnectionException%')
+                ->orderBy('id')->limit((int) $limit)->pluck('id');
+            if ($ids->count() !== (int) $limit) {
+                $this->error('Количество ошибок соединения меньше запрошенного');
+
+                return self::FAILURE;
+            }
+            $failed->whereIn('id', $ids)->where('issues', 'like', '%ConnectionException%');
         }
         if ((string) $run->id !== $this->option('retry') || config('queue.default') === 'sync'
             || Cache::has('seo-http-backoff') || ! Cache::lock('seo-crawl-worker', 180)->get(function () use ($run, $failed) {
                 return DB::transaction(function () use ($run, $failed) {
                     $latest = DB::table('seo_crawls')->where('full', true)->latest('id')->lockForUpdate()->first();
-                    if ($latest->id !== $run->id || ! $failed->update(['state' => 'queued'])) {
+                    if ($latest->id !== $run->id || ! $failed->update(['state' => 'queued', 'facts' => null])) {
                         return false;
                     }
                     DB::table('seo_crawls')->where('id', $run->id)->update(['state' => 'running', 'updated_at' => now()]);
@@ -56,7 +71,9 @@ class SeoCrawlErrors extends Command
 
             return self::FAILURE;
         }
-        CheckSeoPages::dispatch($run->id);
+        if ($run->state !== 'running') {
+            CheckSeoPages::dispatch($run->id);
+        }
         $this->info('Ошибки возвращены в очередь');
 
         return self::SUCCESS;

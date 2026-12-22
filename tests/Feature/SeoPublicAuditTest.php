@@ -98,6 +98,31 @@ class SeoPublicAuditTest extends TestCase
         $this->assertDatabaseHas('seo_crawls', ['state' => 'completed']);
     }
 
+    public function test_connection_retries_are_bounded_and_leave_http_errors_alone(): void
+    {
+        Queue::fake();
+        config(['queue.default' => 'database', 'app.url' => 'https://example.org']);
+        Http::fake(['*' => Http::failedConnection()]);
+        $audit = app(PageAudit::class);
+        $audit->start(true);
+        $id = DB::table('seo_crawls')->value('id');
+        $q = DB::table('seo_checks');
+        (clone $q)->update(['state' => 'PASS', 'facts' => '[]', 'issues' => '[]']);
+        (clone $q)->where('kind', 'map')->update(['state' => 'ERROR', 'issues' => '["HTTP 404"]']);
+        (clone $q)->where('kind', 'robots')->update(['state' => 'ERROR', 'issues' => '["ConnectionException"]']);
+        $this->artisan("seo:crawl-errors --retry=$id --connections=1")->assertSuccessful();
+        foreach ([10, 30] as $seconds) {
+            $audit->step($id);
+            $this->assertDatabaseHas('seo_checks', ['kind' => 'robots', 'state' => 'queued']);
+            $this->travel($seconds)->seconds();
+        }
+        $audit->step($id);
+        $this->assertDatabaseHas('seo_checks', ['kind' => 'robots', 'state' => 'ERROR']);
+        $this->assertDatabaseHas('seo_checks', ['kind' => 'map', 'state' => 'ERROR']);
+        $this->assertDatabaseHas('seo_crawls', ['state' => 'completed']);
+        $this->assertStringContainsString('ошибок 2', implode(' ', app(SeoStatus::class)->blockers()));
+    }
+
     public function test_gsc_coverage_keeps_all_urls(): void
     {
         config(['app.url' => 'https://example.org']);

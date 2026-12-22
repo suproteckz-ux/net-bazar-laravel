@@ -81,12 +81,21 @@ final class PageAudit
 
                 return;
             }
+            $retryDelay = 0;
             foreach ($batch as $row) {
                 if (RateLimiter::tooManyAttempts('seo-checks', max(1, min(60, $settings->audit_rpm)))) {
                     break;
                 }
                 RateLimiter::hit('seo-checks', 60);
                 [$state,$errors,$facts] = $this->inspect($run, $row);
+                if ($state === 'CONNECTION') {
+                    $attempt = (json_decode($row->facts ?? '[]', true)['connection_attempts'] ?? 0) + 1;
+                    $state = $attempt < 3 ? 'queued' : 'ERROR';
+                    $facts = ['connection_attempts' => $attempt];
+                    if ($state === 'queued') {
+                        $retryDelay = max($retryDelay, $attempt === 1 ? 10 : 30);
+                    }
+                }
                 // A failed URL must actually be checked on retry.
                 if (in_array($state, ['SKIPPED', 'INSUFFICIENT_DATA'], true) && $row->issues !== null) {
                     $state = 'ERROR';
@@ -108,7 +117,7 @@ final class PageAudit
                 // available in this worker until the configured rate is exhausted.
                 $delay = RateLimiter::tooManyAttempts('seo-checks', max(1, min(60, $settings->audit_rpm)))
                     ? max(1, RateLimiter::availableIn('seo-checks')) : 0;
-                CheckSeoPages::dispatch($id)->delay($delay);
+                CheckSeoPages::dispatch($id)->delay(max($delay, $retryDelay));
             }
         } finally {
             $lock->release();
@@ -346,6 +355,8 @@ final class PageAudit
             }
 
             return [$errors ? 'WARNING' : 'PASS', array_unique($errors), $facts];
+        } catch (\Illuminate\Http\Client\ConnectionException $e) {
+            return ['CONNECTION', ['Ошибка соединения (ConnectionException)'], []];
         } catch (\Throwable $e) {
             return ['ERROR', ['Проверьте загрузку и разбор страницы ('.class_basename($e).')'], []];
         }
@@ -364,7 +375,7 @@ final class PageAudit
             $warnings[$row->url][] = $message;
         };
         $rows = [];
-        foreach ((clone $q)->select('id', 'url', 'facts', 'state')->lazyById(250) as $row) {
+        foreach ((clone $q)->select('id', 'url', 'facts', 'state', 'kind')->lazyById(250) as $row) {
             $url = $row->url;
             $facts = json_decode($row->facts ?? '[]', true);
             unset($row->facts);
@@ -423,6 +434,11 @@ final class PageAudit
         preg_match_all('/^Disallow:\s*(\/\S*)/mi', $robots, $rules);
         foreach ($paths as $path => $kind) {
             $url = $this->base().$path;
+            // A full run may span a catalog release. Its sitemap snapshot
+            // cannot attest to pages first made public after the run started.
+            if ($run->full && ($rows[$url]->kind ?? null) !== $kind) {
+                continue;
+            }
             if (! isset($maps[$url])) {
                 $warn($root, 'Проверьте отсутствие в Sitemap '.$url);
             }
