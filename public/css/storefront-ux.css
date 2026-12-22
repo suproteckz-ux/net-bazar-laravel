@@ -330,7 +330,7 @@ body:has(dialog:modal) { overflow:hidden }
 }
 .nb-tile-wrap .nb-tile__foot {
   display: flex;
-  flex: none;
+  flex: 1 0 auto;
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
@@ -448,4 +448,9 @@ a.nb-tree__row:not(.is-active) { color: #d4d8e3 }
   .nb-footer__col--toggle.is-open > h3::after { transform:rotate(-135deg) }
   .nb-footer__col--toggle > ul { display:none; padding-bottom:12px }
   .nb-footer__col--toggle.is-open > ul { display:block }
+}
+
+@media (max-width: 390px) {
+  .nb-tiles .nb-tile-wrap .nb-tile__foot { padding-inline: 8px }
+  .nb-tiles .nb-tile-wrap .nb-tile__go { display: none }
 }
