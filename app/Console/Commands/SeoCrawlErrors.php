@@ -38,6 +38,10 @@ class SeoCrawlErrors extends Command
             }
         }
         if ($this->option('retry') === null) {
+            foreach ((clone $checks)->selectRaw('kind, state, COUNT(*) as n')->groupBy('kind', 'state')->get() as $row) {
+                $level = in_array($row->kind, \App\Services\Seo\SeoStatus::AUXILIARY, true) ? 'Фон' : 'Критические';
+                $this->line("{$level} · {$row->kind} {$row->state} {$row->n}");
+            }
             $issues = app(\App\Services\Seo\SeoStatus::class)->blockers();
             $this->info($issues ? 'Блокировки автопилота · '.implode(' · ', $issues) : 'Проверки включения автопилота пройдены');
             return self::SUCCESS;

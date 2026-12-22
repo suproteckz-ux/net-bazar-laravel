@@ -13,6 +13,8 @@ use Illuminate\Support\Facades\DB;
 
 final class SeoStatus
 {
+    public const AUXILIARY = ['image', 'target'];
+
     public function blockers(): array
     {
         $s = AutopilotSetting::current();
@@ -43,6 +45,9 @@ final class SeoStatus
         if (! $audit || $audit->status !== 'completed' || $audit->checks_failed || ! $audit->completed_at || $audit->completed_at->lt(now()->subDays(2))) {
             $issues[] = 'Нужен свежий технический аудит без ошибок';
         }
+        if (Cache::has('seo-http-backoff')) {
+            $issues[] = 'Активна защитная пауза обхода URL';
+        }
         $latest = DB::table('seo_crawls')->latest('id')->first();
         $full = DB::table('seo_crawls')->where('full', true)->latest('id')->first();
         foreach (collect([$latest, $full ?? $latest])->unique('id') as $crawl) {
@@ -50,10 +55,14 @@ final class SeoStatus
                 $issues[] = 'Нет результатов обхода URL';
             } else {
                 $counts = DB::table('seo_checks')->where('crawl_id', $crawl->id)
-                    ->selectRaw('state, COUNT(*) as n')->groupBy('state')->pluck('n', 'state');
-                $pending = $counts->get('queued', 0);
-                $errors = $counts->get('ERROR', 0);
-                if ($crawl->state !== 'completed' || $pending || $errors || $counts->isEmpty()) {
+                    ->whereNotIn('kind', self::AUXILIARY)
+                    ->selectRaw('kind, state, COUNT(*) as n')->groupBy('kind', 'state')->get();
+                $pending = $counts->where('state', 'queued')->sum('n');
+                $errors = $counts->whereNotIn('state', ['queued', 'PASS', 'WARNING'])->sum('n');
+                $pages = $counts->whereIn('kind', ['page', 'product', 'category', 'manual_category'])->sum('n');
+                $complete = $pages > 0 && (! $crawl->full || $pages === (int) $crawl->total)
+                    && $counts->contains('kind', 'robots') && $counts->contains('kind', 'map');
+                if (! in_array($crawl->state, ['running', 'completed'], true) || $pending || $errors || ! $complete) {
                     $issues[] = "Обход URL №{$crawl->id} · {$crawl->state} · ожидают {$pending} · ошибок {$errors}";
                 }
             }

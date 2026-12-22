@@ -87,7 +87,7 @@ class SeoPublicAuditTest extends TestCase
             'kind' => 'image', 'state' => 'ERROR', 'issues' => '["HTTP 503"]']);
         DB::table('seo_crawls')->update(['state' => 'completed']);
         $this->artisan('seo:crawl-errors')->assertSuccessful();
-        $this->assertStringContainsString('ошибок 1', implode(' ', app(SeoStatus::class)->blockers()));
+        $this->assertStringNotContainsString('Обход URL №', implode(' ', app(SeoStatus::class)->blockers()));
         $html = view('filament.seo-crawls')->render();
         $this->assertStringContainsString('HTTP 503', $html);
         $this->artisan('seo:crawl-errors --retry='.$id)->assertSuccessful();
@@ -121,6 +121,25 @@ class SeoPublicAuditTest extends TestCase
         $this->assertDatabaseHas('seo_checks', ['kind' => 'map', 'state' => 'ERROR']);
         $this->assertDatabaseHas('seo_crawls', ['state' => 'completed']);
         $this->assertStringContainsString('ошибок 2', implode(' ', app(SeoStatus::class)->blockers()));
+    }
+
+    public function test_running_full_crawl_requires_all_critical_results_only(): void
+    {
+        Queue::fake();
+        app(PageAudit::class)->start(true);
+        $checks = DB::table('seo_checks');
+        (clone $checks)->where('kind', '!=', 'target')->update(['state' => 'WARNING']);
+        $blockers = fn () => implode(' ', app(SeoStatus::class)->blockers());
+        $this->assertDatabaseHas('seo_checks', ['kind' => 'target', 'state' => 'queued']);
+        $this->assertStringNotContainsString('Обход URL №', $blockers());
+        $this->artisan('seo:crawl-errors')->expectsOutputToContain('Фон · target queued')->assertSuccessful();
+        foreach (['map' => 'queued', 'robots' => 'ERROR', 'page' => 'SKIPPED'] as $kind => $state) {
+            (clone $checks)->where('kind', $kind)->update(['state' => $state]);
+            $this->assertStringContainsString('Обход URL №', $blockers());
+            (clone $checks)->where('kind', $kind)->update(['state' => 'PASS']);
+        }
+        (clone $checks)->where('kind', 'page')->delete();
+        $this->assertStringContainsString('Обход URL №', $blockers());
     }
 
     public function test_gsc_coverage_keeps_all_urls(): void
