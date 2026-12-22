@@ -87,6 +87,11 @@ final class PageAudit
                 }
                 RateLimiter::hit('seo-checks', 60);
                 [$state,$errors,$facts] = $this->inspect($run, $row);
+                // A failed URL must actually be checked on retry.
+                if (in_array($state, ['SKIPPED', 'INSUFFICIENT_DATA'], true) && $row->issues !== null) {
+                    $state = 'ERROR';
+                    $errors = array_unique(array_merge(json_decode($row->issues, true) ?: [], $errors));
+                }
                 DB::table('seo_checks')->where('id', $row->id)->update(['state' => $state, 'issues' => json_encode($errors, JSON_INVALID_UTF8_SUBSTITUTE), 'facts' => json_encode($facts, JSON_INVALID_UTF8_SUBSTITUTE)]);
                 if (Cache::has('seo-http-backoff')) {
                     break;
@@ -94,7 +99,16 @@ final class PageAudit
             }
             DB::table('seo_crawls')->where('id', $id)->update(['updated_at' => now()]);
             if (! Cache::has('seo-http-backoff')) {
-                CheckSeoPages::dispatch($id)->delay(now()->addSeconds(5));
+                if (! (clone $q)->where('state', 'queued')->exists()) {
+                    $this->finish($run);
+
+                    return;
+                }
+                // The minute worker exits on an empty queue. Keep the next batch
+                // available in this worker until the configured rate is exhausted.
+                $delay = RateLimiter::tooManyAttempts('seo-checks', max(1, min(60, $settings->audit_rpm)))
+                    ? max(1, RateLimiter::availableIn('seo-checks')) : 0;
+                CheckSeoPages::dispatch($id)->delay($delay);
             }
         } finally {
             $lock->release();
@@ -105,7 +119,7 @@ final class PageAudit
     {
         return str_starts_with($url, $this->base().'/') && str_starts_with($url, 'https://')
           && ! preg_match('~[\\\\\x00-\x20]|%2f|%5c|\.\.|%2e~i', $url)
-          && preg_match('~^/(?:$|robots\.txt$|sitemap[\w-]*\.xml$|product/|category/|catalog(?:/|$)|about$|delivery-payment$|contacts$|images/|storage/|search$)~', parse_url($url, PHP_URL_PATH));
+          && preg_match('~^/(?:$|robots\.txt$|sitemap[\w-]*\.xml$|product/|category/|catalog(?:/|$)|about$|delivery-payment$|contacts$|images/|supplier-images/[a-f0-9]{64}$|storage/|search$)~', parse_url($url, PHP_URL_PATH));
     }
 
     private function inspect($run, $row): array
@@ -349,9 +363,12 @@ final class PageAudit
         $warn = function ($row, $message) use (&$warnings) {
             $warnings[$row->url][] = $message;
         };
-        $rows = (clone $q)->get()->keyBy('url');
-        foreach ($rows as $url => $row) {
-            $facts = json_decode($row->facts, true);
+        $rows = [];
+        foreach ((clone $q)->select('id', 'url', 'facts', 'state')->lazyById(250) as $row) {
+            $url = $row->url;
+            $facts = json_decode($row->facts ?? '[]', true);
+            unset($row->facts);
+            $rows[$url] = $row;
             if (isset($facts['robots'])) {
                 $robots = $facts['robots'];
             }
@@ -417,10 +434,12 @@ final class PageAudit
                 }
             }
         }
-        foreach ($warnings as $url => $extra) {
-            $row = $rows[$url];
-            $issues = array_unique(array_merge(json_decode($row->issues, true) ?: [], $extra));
-            DB::table('seo_checks')->where('id', $row->id)->update(['issues' => json_encode(array_values($issues), JSON_UNESCAPED_UNICODE), 'state' => $row->state === 'PASS' ? 'WARNING' : $row->state]);
+        foreach (array_chunk(array_keys($warnings), 250) as $urls) {
+            $ids = array_map(fn ($url) => $rows[$url]->id, $urls);
+            foreach ((clone $q)->whereIn('id', $ids)->get() as $row) {
+                $issues = array_unique(array_merge(json_decode($row->issues ?? '[]', true) ?: [], $warnings[$row->url]));
+                DB::table('seo_checks')->where('id', $row->id)->update(['issues' => json_encode(array_values($issues), JSON_UNESCAPED_UNICODE), 'state' => $row->state === 'PASS' ? 'WARNING' : $row->state]);
+            }
         }
         DB::table('seo_crawls')->where('id', $run->id)->update(['state' => 'completed', 'updated_at' => now()]);
     }

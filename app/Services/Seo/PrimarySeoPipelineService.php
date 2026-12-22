@@ -152,7 +152,7 @@ class PrimarySeoPipelineService
             ]);
 
             Log::info('Primary SEO discovery completed', [
-                'found' => $found, 'dispatched' => $dispatched, 'batch_id' => $batch->id,
+                'found' => $found, 'dispatched' => $dispatched, 'batch_id' => $batch?->id,
             ]);
 
         } catch (\Throwable $e) {

@@ -24,6 +24,15 @@ class PrimarySeoPipelineTest extends TestCase
 
     // ─── runDiscovery ─────────────────────────────────────────────────
 
+    public function test_empty_automatic_run_completes_without_batch(): void
+    {
+        Queue::fake();
+        $run = (new PrimarySeoPipelineService())->runDiscovery(true);
+        $this->assertSame('completed', $run->fresh()->status);
+        $this->assertEquals(0, $run->dispatched);
+        Queue::assertNothingPushed();
+    }
+
     public function test_shared_discovery_limit_and_duplicate_dispatch(): void
     {
         Queue::fake();

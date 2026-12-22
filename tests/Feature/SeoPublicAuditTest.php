@@ -72,6 +72,32 @@ class SeoPublicAuditTest extends TestCase
         Http::assertNotSent(fn ($r) => str_contains($r->url(), 'outside.test'));
     }
 
+    public function test_retry_only_errors_and_finish_in_last_batch(): void
+    {
+        Queue::fake();
+        config(['queue.default' => 'database', 'app.url' => 'https://example.org']);
+        $url = 'https://example.org/supplier-images/'.str_repeat('a', 64);
+        Http::fake([$url => Http::response('', 200, ['Content-Type' => 'image/jpeg'])]);
+        Http::preventStrayRequests();
+        $audit = app(PageAudit::class);
+        $audit->start(true);
+        $id = DB::table('seo_crawls')->value('id');
+        DB::table('seo_checks')->update(['state' => 'PASS', 'facts' => '[]', 'issues' => '[]']);
+        DB::table('seo_checks')->insert(['crawl_id' => $id, 'url' => $url, 'digest' => hash('sha256', $url),
+            'kind' => 'image', 'state' => 'ERROR', 'issues' => '["HTTP 503"]']);
+        DB::table('seo_crawls')->update(['state' => 'completed']);
+        $this->artisan('seo:crawl-errors')->assertSuccessful();
+        $this->assertStringContainsString('ошибок 1', implode(' ', app(SeoStatus::class)->blockers()));
+        $html = view('filament.seo-crawls')->render();
+        $this->assertStringContainsString('HTTP 503', $html);
+        $this->artisan('seo:crawl-errors --retry='.$id)->assertSuccessful();
+        $this->assertSame(1, DB::table('seo_checks')->where('state', 'queued')->count());
+        $audit->step($id);
+        Http::assertSentCount(1);
+        $this->assertDatabaseHas('seo_checks', ['url' => $url, 'state' => 'PASS']);
+        $this->assertDatabaseHas('seo_crawls', ['state' => 'completed']);
+    }
+
     public function test_gsc_coverage_keeps_all_urls(): void
     {
         config(['app.url' => 'https://example.org']);

@@ -43,9 +43,20 @@ final class SeoStatus
         if (! $audit || $audit->status !== 'completed' || $audit->checks_failed || ! $audit->completed_at || $audit->completed_at->lt(now()->subDays(2))) {
             $issues[] = 'Нужен свежий технический аудит без ошибок';
         }
-        $crawl = DB::table('seo_crawls')->latest('id')->first();
-        if (! $crawl || $crawl->state !== 'completed' || DB::table('seo_checks')->where('crawl_id', $crawl->id)->where('state', 'ERROR')->exists()) {
-            $issues[] = 'Проверьте результаты обхода URL';
+        $latest = DB::table('seo_crawls')->latest('id')->first();
+        $full = DB::table('seo_crawls')->where('full', true)->latest('id')->first();
+        foreach (collect([$latest, $full ?? $latest])->unique('id') as $crawl) {
+            if (! $crawl) {
+                $issues[] = 'Нет результатов обхода URL';
+            } else {
+                $counts = DB::table('seo_checks')->where('crawl_id', $crawl->id)
+                    ->selectRaw('state, COUNT(*) as n')->groupBy('state')->pluck('n', 'state');
+                $pending = $counts->get('queued', 0);
+                $errors = $counts->get('ERROR', 0);
+                if ($crawl->state !== 'completed' || $pending || $errors || $counts->isEmpty()) {
+                    $issues[] = "Обход URL №{$crawl->id} · {$crawl->state} · ожидают {$pending} · ошибок {$errors}";
+                }
+            }
         }
 
         return $issues;
