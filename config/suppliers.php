@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'chairs' => [
+        'mode' => env('CHAIRS_SYNC_MODE', 'off'),
+        'hash' => env('CHAIRS_SHA256', ''),
+    ],
     'vivid' => [
         'mode' => env('VIVID_SYNC_MODE', 'off'),
         'hash' => env('VIVID_SHA256', ''),

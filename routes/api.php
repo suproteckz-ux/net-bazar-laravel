@@ -40,3 +40,4 @@ Route::match(['get', 'patch'], 'suppliers/io/daily', \App\Http\Controllers\Api\D
     ->middleware('throttle:30,1,io05');
 
 Route::match(['post', 'patch'], 'suppliers/vivid', \App\Http\Controllers\Api\VividController::class)->middleware('throttle:180,1');
+Route::match(['post', 'patch'], 'suppliers/chairs', \App\Http\Controllers\Api\ChairsController::class)->middleware('throttle:180,1');

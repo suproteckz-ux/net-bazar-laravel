@@ -117,10 +117,10 @@ class VividTest extends TestCase
         $this->assertDatabaseCount('supplier_product_media', 1);
         $this->get('/supplier-images/'.$hash)->assertOk();
         $root = DB::table('manual_categories')->whereNull('parent_id')->value('slug');
-        $this->get('/category/'.$root)->assertOk()->assertSee('Очиститель')->assertSee('В наличии')->assertDontSee('Поставка 1–2 дня');
+        $this->get('/category/'.$root)->assertOk()->assertSee('Очиститель')->assertSee('В наличии · Поставка 1–2 дня');
         $slug = DB::table('products')->value('url_slug');
         $this->assertStringNotContainsString('1234567', $slug);
-        $this->get('/product/'.$slug)->assertOk()->assertSee('MT00')->assertDontSee('vivid', false)->assertDontSee('1234567')->assertDontSee('1–2 дня');
+        $this->get('/product/'.$slug)->assertOk()->assertSee('MT00')->assertDontSee('vivid', false)->assertDontSee('1234567')->assertSee('1–2 дня');
     }
 
     public function test_same_external_id_isolated_from_io(): void
