@@ -66,7 +66,7 @@ class HomeController extends Controller
         )";
 
         $select = [
-            'sp.article', 'p.quantity', 'p.available', 'p.sku', 'p.url_slug',
+            DB::raw("case when sp.supplier_code='io' then sp.article end as article"), 'p.quantity', 'p.available', 'p.sku', 'p.url_slug',
             'p.name', 'p.brand', 'p.price_kzt',
             'p.source_photos_json', 'p.editorial_photos_json',
             'kc.photos_json as kaspi_photos_json', 'kc.manual_photos_json',
